@@ -353,6 +353,54 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - What holds across all three versions: on the first pilot they catch nearly every
      paragraph marked over, while also flagging a fifth to two-fifths of the clean
      ones.
+
+   **A fresh set, out of sample** (2026-11-25; marked 2026-11-28).
+   - Ten companies no fix was tuned on: PGR, NVDA, PLD, AEP, KO, ORCL, UNH, UNP, GM and
+     T, as of 2026-10-15 (`pilots/2026-10-15_10_fresh.json`).
+   - V, DUK and VZ were swapped out for missing valuation, dividend and FCF inputs.
+   - $5.25 at batch prices. All 10 pass. Five first drafts needed a paragraph repair.
+   - The reviewer marked borderline paragraphs as over this time, so the comparable
+     figure is "over or borderline":
+
+   | | First pilot | Verified run | Fresh set |
+   |---|---|---|---|
+   | Over, wrong or borderline | 70/181 (39%) | 16/116 (14%) | 10/117 (9%) |
+   | Memos useful / need edits | 3 / 7 | 9 / 1 | 5 / 5 |
+
+   - The 10 are 9 over and 1 wrong. They fall into: periods mixed without saying so
+     (4); an inference stated as fact (3); wording the paragraph's numbers do not
+     support, such as "most" for a third (4); selective emphasis (2); and one
+     misclassification. Some paragraphs have more than one.
+   - The verifier, out of sample: its first pass flagged 2 of the 10 (AEP p4, PLD p5),
+     against 13 of 15 in the first pilot. Of its 3 remaining flags, 1 is the reviewer's.
+     The reviewer marked 24 of the 26 paragraphs it had repaired as right.
+   - The verifier's repair caused the one "wrong". It correctly flagged AEP p4's "a
+     quarter apart" (the windows end nine months apart). The repair added "a wider gap
+     than year-on-year", which is backwards, and the re-check passed it.
+   - Two of the mixed periods came from code, not the drafter (fixed below).
+
+   **Fix: ratios from one period; year-ago margins for the same window.** In
+   `tools/market.py`, each input of a ratio or sum used to be taken at its own latest
+   period:
+   - full-year stock comp was divided by TTM revenue (6 of 20 companies);
+   - AEP's EBITDA added TTM operating income to March 2026 to FY2025 D&A;
+   - cash was netted against debt from another balance sheet (CAT, GM, ORCL).
+
+   `_1y_ago` margins were computed from the data public a year before the as-of date.
+   When the current TTM ends a quarter early (PLD, AEP and NEE end at March 2026), the
+   two windows ended nine months apart.
+
+   Now `matched()` takes all of a ratio's inputs from the latest period they share. A
+   margin's year-ago value is for the window one year before the current one, as first
+   reported. Multiples' year-ago values are unchanged: each is the multiple as it stood
+   a year earlier, dated by its own price and fundamentals.
+
+   Corrected, the AEP and PLD memos' margin comparisons reverse:
+   - AEP's operating margin rose from 21.9% to 24.0% (the memo said it eased from
+     24.8%);
+   - PLD's fell from 54.6% to 52.4% (the memo compared 52.1% with 52.4%).
+
+   The saved runs are unchanged. New runs pick up the fix.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

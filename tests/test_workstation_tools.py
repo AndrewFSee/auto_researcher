@@ -216,6 +216,44 @@ def test_metrics_use_only_filed_data_and_compute_from_code(tmp_path):
     assert got[0].definition.startswith("TTM revenue vs the TTM a year earlier")
 
 
+def test_ratios_take_all_their_inputs_from_one_period(tmp_path, monkeypatch):
+    # Stock comp and D&A are tagged only for FY2024: SBC/revenue and EBITDA use FY2024
+    # throughout instead of putting FY2024 figures with FY2025 ones.
+    from auto_researcher.workstation.tools import market
+    monkeypatch.setattr(market, "MAX_PERIOD_AGE", 500)
+    facts = _facts()
+    facts = facts[~((facts["concept"] == "DepreciationDepletionAndAmortization") & (facts["end_date"] == "2025-12-31"))]
+    sbc = facts[(facts["concept"] == "Revenues") & (facts["end_date"] == "2024-12-31")].assign(
+        concept="ShareBasedCompensation", value=20e6)
+    _tickerlake(tmp_path)
+    pd.concat([facts, sbc]).to_parquet(tmp_path / "filings_facts" / "sym_ACME.parquet")
+    got = TickerLakeMetrics(tmp_path).compute("ACME", date(2026, 3, 31))
+    assert got["sbc_to_revenue"][0] == pytest.approx(20e6 / 1000e6) and got["sbc_to_revenue"][1] == date(2024, 12, 31)
+    assert got["ebitda_ttm"][0] == pytest.approx(150e6 + 50e6) and got["ebitda_ttm"][1] == date(2024, 12, 31)
+    assert got["operating_margin"][1] == date(2025, 12, 31)   # its own inputs are both FY2025
+
+
+def test_a_margins_year_ago_value_is_the_same_window_a_year_earlier(tmp_path, monkeypatch):
+    # FY2025 operating income is missing, so the current operating margin is FY2024's. Its
+    # year-ago value is FY2023's, not whatever was public a year before the as-of date
+    # (FY2024 again, the same window).
+    from auto_researcher.workstation.tools import market
+    monkeypatch.setattr(market, "MAX_PERIOD_AGE", 500)
+    facts = _facts()
+    facts = facts[~((facts["concept"] == "OperatingIncomeLoss") & (facts["end_date"] == "2025-12-31"))]
+    fy23 = facts[facts["end_date"] == "2024-12-31"].assign(start_date="2023-01-01", end_date="2023-12-31",
+                                                           filed_date="2024-02-20", accession_number="a-2024-02-20")
+    fy23.loc[fy23["concept"] == "Revenues", "value"] = 900e6
+    fy23.loc[fy23["concept"] == "OperatingIncomeLoss", "value"] = 120e6
+    _tickerlake(tmp_path)
+    pd.concat([facts, fy23]).to_parquet(tmp_path / "filings_facts" / "sym_ACME.parquet")
+    got = {m.name: m for m in TickerLakeMetrics(tmp_path).metrics("ACME", ["operating_margin"], date(2026, 3, 31))}
+    assert got["operating_margin"].as_of == date(2024, 12, 31)
+    assert got["operating_margin_1y_ago"].as_of == date(2023, 12, 31)
+    assert got["operating_margin_1y_ago"].value == pytest.approx(120e6 / 900e6)
+    assert "same window one year before" in got["operating_margin_1y_ago"].definition
+
+
 def test_margins_and_multiples_come_with_their_values_a_year_earlier(tmp_path):
     from auto_researcher.workstation.gates import check_inputs
     tool = TickerLakeMetrics(_tickerlake(tmp_path))

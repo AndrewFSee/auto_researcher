@@ -27,6 +27,7 @@ TICKERLAKE = Path(__file__).resolve().parents[5] / "TickerLake" / "data"   # sib
 FUNDAMENTAL_MAX_AGE = 200   # days from period end: a 10-K can arrive 90 days after year end
 PRICE_MAX_AGE = 5
 MAX_PERIOD_AGE = 400        # older periods count as missing (as in fundamentals_asof)
+MATCH_DAYS = 20             # period ends this close are one period (52/53-week fiscal years)
 
 CATALOGUE: dict[str, tuple[Unit, str]] = {
     "revenue_ttm": ("usd", "revenue, trailing twelve months"),
@@ -74,11 +75,15 @@ READINGS: dict[str, str] = {
     "return_12m": "A price return alone does not show whether the valuation multiple changed.",
 }
 # For a claim that a multiple or margin has changed, the drafter needs both values: when
-# the plan asks for one of these, the data analyst also gets its value computed with only
-# the data public a year before the as-of date (name + "_1y_ago"). Not in CATALOGUE, so
-# the plan's inputs don't change.
+# the plan asks for one of these, the data analyst also gets its value a year earlier
+# (name + "_1y_ago"). Not in CATALOGUE, so the plan's inputs don't change. A margin's
+# year-ago value is for the same window one year before the current one (first-reported
+# figures); a multiple's is the multiple as it stood a year before the as-of date, with
+# only the data public then.
 PAST_METRICS = ("gross_margin", "operating_margin", "net_margin", "pe_ttm", "ev_to_ebitda", "fcf_yield")
 PAST_DAYS = 365
+MARGIN_ITEMS = {"gross_margin": ("gross_profit", "revenue"), "operating_margin": ("operating_income", "revenue"),
+                "net_margin": ("net_income", "revenue")}
 
 
 def facts_frame(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
@@ -124,6 +129,23 @@ def latest(table: pd.DataFrame, item: str, as_of: date, end: date | None = None,
     g = g.sort_values(["period_end", "available_date"], ascending=[False, True])
     r = g.iloc[0]
     return Point(float(r["value"]), r["period_end"].date(), r["available_date"].date())
+
+
+def matched(table: pd.DataFrame, items: tuple[str, ...], as_of: date, end: date | None = None,
+            tol_days: int = MATCH_DAYS) -> list[Point] | None:
+    """Each item for one period: the latest period all of them have, public by ``as_of`` (or
+    the period ending within ``tol_days`` of ``end``). A ratio or sum built from these never
+    puts one period's figure with another's (full-year stock comp over TTM revenue)."""
+    first = table[(table["item"] == items[0]) & (table["available_date"] <= pd.Timestamp(as_of))]
+    if end is not None:
+        first = first[(first["period_end"] - pd.Timestamp(end)).abs() <= pd.Timedelta(days=tol_days)]
+    else:
+        first = first[first["period_end"] >= pd.Timestamp(as_of) - pd.Timedelta(days=MAX_PERIOD_AGE)]
+    for e in sorted(first["period_end"].unique(), reverse=True):
+        pts = [latest(table, k, as_of, pd.Timestamp(e).date(), tol_days) for k in items]
+        if all(pts):
+            return [p for p in pts if p is not None]
+    return None
 
 
 DEBT_NONCURRENT = ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations")
@@ -238,16 +260,36 @@ class TickerLakeMetrics:
         if past:
             then = self.compute(ticker, as_of - timedelta(days=PAST_DAYS))
             for k, name in enumerate(past, len(names) + 1):
-                out.append(self._metric(f"m{k}", f"{name}_1y_ago", name, then.get(name), as_of - timedelta(days=PAST_DAYS),
-                                        extra_age=PAST_DAYS))
+                if name in MARGIN_ITEMS:
+                    v = self._margin_year_before(ticker, name, values.get(name), as_of)
+                    # With no value, the metric is dated a year before the as-of date.
+                    out.append(self._metric(f"m{k}", f"{name}_1y_ago", name, v,
+                                            as_of if v else as_of - timedelta(days=PAST_DAYS), extra_age=PAST_DAYS,
+                                            note="The same window one year before the current value's, as first "
+                                                 "reported."))
+                else:
+                    out.append(self._metric(f"m{k}", f"{name}_1y_ago", name, then.get(name),
+                                            as_of - timedelta(days=PAST_DAYS), extra_age=PAST_DAYS))
         return out
+
+    def _margin_year_before(self, ticker: str, name: str, now: tuple[float, date, date, str] | None,
+                            as_of: date) -> tuple[float, date, date, str] | None:
+        if now is None:
+            return None
+        pts = matched(self.table(ticker), MARGIN_ITEMS[name], as_of, now[1] - timedelta(days=PAST_DAYS))
+        if pts is None or not pts[1].value:
+            return None
+        end = pts[0].period_end
+        return pts[0].value / pts[1].value, end, max(p.available for p in pts), f"facts/{ticker}@{end}"
 
     @staticmethod
     def _metric(mid: str, name: str, base: str, v: tuple[float, date, date, str] | None, as_of: date,
-                extra_age: int = 0) -> Metric:
+                extra_age: int = 0, note: str | None = None) -> Metric:
         unit, desc = CATALOGUE[base]
         definition = " ".join(filter(None, [desc + ".", READINGS.get(base)]))
-        if extra_age:
+        if note:
+            definition = f"{definition} {note}"
+        elif extra_age:
             definition = f"{definition} Computed with only the data public on {as_of}, a year before the as-of date."
         if v is None:
             return Metric(id=mid, name=name, value=None, unit=unit, as_of=as_of, source="TickerLake",
@@ -279,10 +321,12 @@ class TickerLakeMetrics:
         def ratio(a: Point | None, b: Point | None) -> float | None:
             return a.value / b.value if a and b and b.value else None
 
+        def pair(*items: str) -> list[Point | None]:
+            """The items for one shared period, or all None."""
+            got = matched(t, items, as_of)
+            return list(got) if got else [None] * len(items)
+
         rev, ni, cfo = (latest(t, k, as_of) for k in ("revenue", "net_income", "operating_cash_flow"))
-        gp, oi, capex = (latest(t, k, as_of) for k in ("gross_profit", "operating_income", "capex"))
-        dep, intx, sbc = (latest(t, k, as_of) for k in ("depreciation", "interest_expense", "stock_comp"))
-        assets, ca, cl = (latest(t, k, as_of) for k in ("total_assets", "current_assets", "current_liabilities"))
         cash = latest(t, "cash", as_of)
         debt = total_debt(self._raw[ticker], as_of)
 
@@ -290,41 +334,53 @@ class TickerLakeMetrics:
             put("revenue_ttm", rev.value, rev)
             prev = latest(t, "revenue", as_of, rev.period_end - timedelta(days=365), 20)
             put("revenue_growth", rev.value / prev.value - 1 if prev and prev.value else None, rev, prev)
-        put("gross_margin", ratio(gp, rev), gp, rev)
-        put("operating_margin", ratio(oi, rev), oi, rev)
-        put("net_margin", ratio(ni, rev), ni, rev)
+        # Every ratio and sum below takes its inputs from one shared period (``matched``).
+        for name, top in (("gross_margin", "gross_profit"), ("operating_margin", "operating_income"),
+                          ("net_margin", "net_income")):
+            a, b = pair(top, "revenue")
+            put(name, ratio(a, b), a, b)
         if cfo:
             put("operating_cash_flow_ttm", cfo.value, cfo)
-        fcf = Point(cfo.value - capex.value, max(cfo.period_end, capex.period_end),
-                    max(cfo.available, capex.available)) if cfo and capex else None
+        f_cfo, f_capex = pair("operating_cash_flow", "capex")
+        fcf = Point(f_cfo.value - f_capex.value, f_cfo.period_end, max(f_cfo.available, f_capex.available)) \
+            if f_cfo and f_capex else None
         if fcf:
             put("free_cash_flow_ttm", fcf.value, fcf)
-        put("cfo_to_net_income", ratio(cfo, ni) if ni and ni.value > 0 else None, cfo, ni)
-        put("accruals_to_assets", (ni.value - cfo.value) / assets.value if ni and cfo and assets and assets.value
-            else None, ni, cfo, assets)
+        c_cfo, c_ni = pair("operating_cash_flow", "net_income")
+        put("cfo_to_net_income", ratio(c_cfo, c_ni) if c_ni and c_ni.value > 0 else None, c_cfo, c_ni)
+        a_ni, a_cfo, a_assets = pair("net_income", "operating_cash_flow", "total_assets")
+        put("accruals_to_assets", (a_ni.value - a_cfo.value) / a_assets.value
+            if a_ni and a_cfo and a_assets and a_assets.value else None, a_ni, a_cfo, a_assets)
+        if debt:
+            put("total_debt", debt.value, debt)
+            # Cash from the same balance sheet as the debt.
+            cash = latest(t, "cash", as_of, debt.period_end, 5) or cash
         cash_inv = None
         if cash:
             sti_same = latest(t, "short_term_investments", as_of, cash.period_end, 5)
             cash_inv = Point(cash.value + (sti_same.value if sti_same else 0.0), cash.period_end, cash.available)
             put("cash_and_investments", cash_inv.value, cash_inv)
-        if debt:
-            put("total_debt", debt.value, debt)
         net_debt = Point(debt.value - cash_inv.value, max(debt.period_end, cash_inv.period_end),
-                         max(debt.available, cash_inv.available)) if debt and cash_inv else None
+                         max(debt.available, cash_inv.available)) \
+            if debt and cash_inv and abs((debt.period_end - cash_inv.period_end).days) <= 5 else None
         if net_debt:
             put("net_debt", net_debt.value, net_debt)
-        ebitda = Point(oi.value + dep.value, max(oi.period_end, dep.period_end),
-                       max(oi.available, dep.available)) if oi and dep else None
+        e_oi, e_dep = pair("operating_income", "depreciation")
+        ebitda = Point(e_oi.value + e_dep.value, e_oi.period_end, max(e_oi.available, e_dep.available)) \
+            if e_oi and e_dep else None
         if ebitda:
             put("ebitda_ttm", ebitda.value, ebitda)
             put("net_debt_to_ebitda", ratio(net_debt, ebitda) if ebitda.value > 0 else None, net_debt, ebitda)
-        put("interest_coverage", ratio(oi, intx), oi, intx)
-        put("current_ratio", ratio(ca, cl), ca, cl)
+        i_oi, i_int = pair("operating_income", "interest_expense")
+        put("interest_coverage", ratio(i_oi, i_int), i_oi, i_int)
+        b_ca, b_cl = pair("current_assets", "current_liabilities")
+        put("current_ratio", ratio(b_ca, b_cl), b_ca, b_cl)
         for item, name in (("buybacks", "buybacks_ttm"), ("dividends_paid", "dividends_ttm")):
             p = latest(t, item, as_of)
             if p:
                 put(name, p.value, p)
-        put("sbc_to_revenue", ratio(sbc, rev), sbc, rev)
+        s_sbc, s_rev = pair("stock_comp", "revenue")
+        put("sbc_to_revenue", ratio(s_sbc, s_rev), s_sbc, s_rev)
         sh = latest(t, "shares_diluted", as_of)
         sh = self.on_price_basis(ticker, sh) if sh else None
         if sh:
