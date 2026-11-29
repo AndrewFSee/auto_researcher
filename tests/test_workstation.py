@@ -389,13 +389,14 @@ def test_calculations_may_use_earlier_calculations_in_any_order():
 
 
 
-def _verified(verifier, repairs=None, drafts=None):
+def _verified(verifier, repairs=None, drafts=None, verify_repair=True):
     replies = {"orchestrator_plan": PLAN, "filing_analyst": FILING, "bear_analyst": BEAR,
                "orchestrator_draft": drafts or [draft()], "verifier": verifier}
     if repairs:
         replies["orchestrator_repair"] = repairs
     llm = ScriptedLLM(replies)
-    ws = Workstation(llm, FixtureFilings([MDA, RISKS]), FixtureMetrics(METRICS), FixtureContext([MACRO]), verify=True)
+    ws = Workstation(llm, FixtureFilings([MDA, RISKS]), FixtureMetrics(METRICS), FixtureContext([MACRO]), verify=True,
+                     verify_repair=verify_repair)
     packet, state = ws.run(Request(ticker="ACME", as_of=AS_OF, question="q"))
     return packet, state, llm
 
@@ -422,6 +423,14 @@ def test_a_verifier_repair_that_breaks_the_gates_is_reverted_and_the_finding_sta
     assert codes(packet) == ["unsupported_statement"] and not packet.review_required
     assert state.drafts[-1].paragraphs[2].text == GOOD[2]["text"]
     assert any(e["event"] == "verifier_repair_reverted" for e in state.audit)
+    assert sum(c["role"] == "verifier" for c in llm.calls) == 1
+
+
+def test_by_default_the_verifiers_faults_are_flagged_not_repaired():
+    packet, state, llm = _verified([OVER_P3], verify_repair=False)
+    assert codes(packet) == ["unsupported_statement"] and not packet.review_required
+    assert state.drafts[-1].paragraphs[2].text == GOOD[2]["text"]
+    assert not any(c["role"] == "orchestrator_repair" for c in llm.calls)
     assert sum(c["role"] == "verifier" for c in llm.calls) == 1
 
 

@@ -89,12 +89,15 @@ def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> l
 class Workstation:
     def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
                  max_redrafts: int = 1, paragraphs: int | None = None, repair: bool = True,
-                 verify: bool = False) -> None:
+                 verify: bool = False, verify_repair: bool = False) -> None:
         # A failed draft is repaired (only the paragraphs its checks name) or, with
         # repair=False, redrafted whole; max_redrafts bounds either.
         self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
-        # verify: after the gates pass, the verifier's faults go to one repair (advisory flags).
-        self.verify = verify
+        # verify: after the gates pass, the verifier's findings become advisory flags for the
+        # reviewer. verify_repair: its faults also go to one repair first. Off by default: on
+        # the fresh set it caught 2 of the reviewer's 10 problems and its one repair there made
+        # a paragraph wrong (docs/workstation/DESIGN.md).
+        self.verify, self.verify_repair = verify, verify_repair
         # A length target for the memo (the draft is most of a memo's cost); None: no target.
         self.draft_task = DRAFT_TASK + (f" Keep the memo to about {paragraphs} paragraphs in all, including the "
                                         "limitations paragraphs: cover what matters most and drop the rest."
@@ -192,9 +195,9 @@ class Workstation:
     def _verify(self, state: WorkflowState, memo: DraftMemo, memo_flags: list[Flag], claims: dict[str, Claim],
                 check: Callable[[DraftMemo, str], list[Flag]],
                 repair: Callable[[DraftMemo, list[str], set[str], int], DraftMemo]) -> tuple[DraftMemo, list[Flag]]:
-        """Verify a memo that passed the gates; repair the paragraphs the verifier faults,
-        once; keep the repair only if it still passes the gates; re-verify what changed.
-        Returns the memo and its flags, the verifier's findings as advisory flags."""
+        """Verify a memo that passed the gates. With verify_repair, repair the paragraphs the
+        verifier faults, once; keep the repair only if it still passes the gates; re-verify
+        what changed. Returns the memo and its flags, the verifier's findings as advisory flags."""
         def verify(m: DraftMemo, only: set[str] | None = None) -> Verification:
             v = Verifier(self.llm).run(m, claims, [*state.metrics, *state.calculations], state.context,
                                        state.documents, state.request.as_of.isoformat(), only)
@@ -205,6 +208,8 @@ class Workstation:
         faulted = {p.ref: p for p in first.paragraphs if p.verdict != "right"}
         if not faulted:
             return memo, memo_flags
+        if not self.verify_repair:
+            return memo, memo_flags + to_flags(first)
         problems = [f"{f.code} ({f.ref}): {f.message}" for f in to_flags(first)]
         fixed = repair(memo, problems, set(faulted), len(state.drafts) + 1)
         fixed_flags = check(fixed, "memo_verified")

@@ -282,7 +282,8 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    the cost, about $0.21 a memo.
 
    **The verifier as a workflow step** (`Workstation(verify=True)`, on by default in
-   `scripts/workstation.py`; `--no-verify` skips it):
+   `scripts/workstation.py`; `--no-verify` skips it; the repair in steps 2 to 4 is now
+   off by default, see below):
    1. Once a memo passes the gates, the verifier reads it.
    2. The paragraphs it faults go to the same repair, once.
    3. The repaired memo is checked against the gates again. If any gate now blocks, the
@@ -401,6 +402,17 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - PLD's fell from 54.6% to 52.4% (the memo compared 52.1% with 52.4%).
 
    The saved runs are unchanged. New runs pick up the fix.
+
+   **The verifier's repair is off by default** (2026-11-28). The verifier still reads
+   each memo that passes the gates, and its findings are advisory `unsupported_statement`
+   flags for the reviewer, but the memo is no longer repaired from them
+   (`Workstation(verify_repair=False)`; `--verify-repair` restores steps 2 to 4 above).
+   - Out of sample, the verifier caught 2 of the reviewer's 10 problem paragraphs.
+   - Its one repair there turned a correct objection into a wrong paragraph (AEP p4),
+     and its own re-check passed it.
+   - On the fresh set the step cost $0.15 a memo: $0.05 for the first pass, $0.085 for
+     the repair and $0.014 for the re-check. A memo now costs about $0.43 at batch
+     prices rather than $0.53.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
