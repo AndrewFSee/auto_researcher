@@ -121,7 +121,7 @@ def check_lookahead(as_of: date, training_cutoff: date | None) -> list[Flag]:
 # -- numbers -------------------------------------------------------------------------
 
 _NUM = re.compile(
-    r"(?<![\w.\-/–—])(-?)(\$?)(?>(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?)"
+    r"(?<![\w.\-/–—])(-?)(\$?)(?>(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?)(?:\s*\)(?=\s*%))?"
     r"(?:\s*(%|percent\b|x\b|×|tn\b|trillion\b|t\b|bn\b|billion\b|b\b|million\b|mn\b|m\b|thousand\b|k\b))?(?![\w\-/.–—]\w)",
     re.I,
 )

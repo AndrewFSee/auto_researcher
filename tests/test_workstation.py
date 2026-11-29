@@ -230,6 +230,9 @@ def test_numbers_in_skips_identifiers_and_scales_units():
     got = {n.text: n.value for n in numbers_in("$1.2 billion, 5.1%, 2.4x, 1,234 and -3.0%")}
     assert got == {"$1.2 billion": 1.2e9, "5.1%": pytest.approx(0.051), "2.4x": 2.4, "1,234": 1234.0,
                    "-3.0%": pytest.approx(-0.03)}
+    # A filing table's negative change, "(8) %", is 8%: the bracket sits between number and sign.
+    got = {n.text: n.value for n in numbers_in("Revenue $ 488 $ 529 (8) % Operating profit 198 231 (14) %")}
+    assert got["8) %"] == pytest.approx(0.08) and got["14) %"] == pytest.approx(0.14)
 
 
 def _check(paragraphs, docs=(MDA, RISKS)):

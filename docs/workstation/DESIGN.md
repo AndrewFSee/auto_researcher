@@ -413,6 +413,43 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - On the fresh set the step cost $0.15 a memo: $0.05 for the first pass, $0.085 for
      the repair and $0.014 for the re-check. A memo now costs about $0.43 at batch
      prices rather than $0.53.
+
+   **A code check for mixed periods: tried and dropped** (2026-11-28). Mixed periods
+   were the most common problem left in the reviewer's notes. The idea was a gate that
+   traces each number in a paragraph to its source, gives the source a window (a
+   metric's TTM end; for a quote, the nearest "three/six/nine months", "first half" or
+   "fiscal year" phrase, a 10-K defaulting to its fiscal year), and flags figures from
+   different windows that the text does not name.
+
+   It was replayed on the three marked sets (414 paragraphs, no API calls) against 13
+   paragraphs whose notes say periods were mixed, a list fixed before the run:
+
+   | Rule | Of the 13 | Other problem paragraphs | Clean paragraphs flagged |
+   |---|---|---|---|
+   | Different windows, not named in the text | 0 | 0 of 83 | 13 of 318 |
+   | A calculation's description names two windows | 4 | 1 of 83 | 11 of 318 |
+   | TTM metrics whose ends are not whole years apart | 2 (PLD, AEP) | 0 of 83 | 3 of 318 |
+   | The paragraph's text names two windows | 7 | 29 of 83 | 125 of 318 |
+
+   Why it fails:
+   - In most of the 13, the memo named both periods. PLD p4 says "TTM to March 2026 vs
+     the TTM to June 2025", AAPL p4 says "the first nine months" against TTM margins, and
+     JPM p3's calculation is titled "Q2 gains as share of six-month revenue". The fault
+     was the comparison or inference drawn across them.
+   - Naming two windows is ordinary: 125 of the 318 clean paragraphs do it.
+   - 10-Q quotes are table rows ("Effective tax rate 17.9 % 16.4 % 17.6 % 15.4 %"). The
+     column headers ("Three Months Ended, Nine Months Ended") are in the retrieved
+     passage but not in the quote, so a quoted number's window is mostly unknown.
+   - The TTM-ends rule caught only the two cases the metrics fix above now prevents.
+
+   **A drafting rule instead.** The draft task said "when you must combine different
+   ones (year-end debt with June cash, one quarter with a half-year), say so in the
+   sentence", and the drafter did. It now says to draw a change, ratio, share or
+   conclusion only from figures for the same window, with every calculation input in
+   that window. It also says naming the periods is not enough: figures for different
+   windows are reported each with its period and called not comparable, and in a 10-Q
+   table the drafter should take the column for the window it means. A second fresh set
+   tests it (below).
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
