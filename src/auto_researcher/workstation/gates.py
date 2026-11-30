@@ -1,7 +1,8 @@
 """Deterministic checks. The model proposes; these decide.
 
 Nothing here calls a model. A failed check adds a flag or drops a claim; it never
-edits the claim or the memo.
+edits a claim's wording or the memo. The one addition is a quote copied from a filing for a
+figure a claim states (``quote_claim_figures``).
 """
 
 from __future__ import annotations
@@ -11,10 +12,14 @@ from dataclasses import dataclass
 from datetime import date
 
 from ..llm.moat import verify_quote
-from .schemas import Claim, ContextItem, Document, DraftMemo, Flag, FlagCode, Metric, Plan, Request, ResearchNotes, Unit
+from .schemas import Claim, ContextItem, Document, DraftMemo, Evidence, Flag, FlagCode, Metric, Paragraph, Plan, Request, ResearchNotes, Unit
 
 METRIC_FRESH_DAYS = 120   # fundamentals: a quarter plus the filing lag
 CONTEXT_FRESH_DAYS = 7    # market data and companion outputs
+# A figure a claim states is quoted from a filing passage only when the passage shares
+# this many words with the claim's wording around it. On the four marked sets, 20 of 20
+# sampled two-word matches were the right passage, against about 17 of 20 one-word ones.
+MIN_SHARED_WORDS = 2
 
 _INJECTION = re.compile(
     r"ignore (?:all |any )?(?:the )?(?:previous|prior|above|earlier) (?:instructions|prompts?)"
@@ -62,6 +67,134 @@ def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: dat
         else:
             kept.append(c)
     return kept, dropped, flags
+
+
+def _same_figure(num: Number, s: Number) -> bool:
+    """Is filing number ``s`` the figure ``num``? Stricter than the memo gate: the filing
+    must state it at least as precisely ("1%" is not "1.0%"), and a number as written
+    ("4.55") counts only when the filing's number has no unit of its own, as in a table
+    that states its unit once."""
+    # A figure is rounded from the filing's, or stands for a unitless filing number, only
+    # when it is specific enough not to match by chance: three significant digits
+    # ("4.55", "1,380"; not "0.6" from "59.6%", nor "$1.5B" from "$1,482 million").
+    digits = re.sub(r"\D", "", re.match(r"[-$]*([\d,.]*)", num.text).group(1)).lstrip("0")  # type: ignore[union-attr]
+    specific = len(digits) >= 3
+    if (abs(abs(num.value) - abs(s.value)) <= (num.tol if specific else s.tol) + 1e-12
+            and s.tol <= num.tol * (1 + 1e-9) and (s.suffix or not num.suffix)):
+        return True
+    if s.suffix or not specific:
+        return False
+    if abs(num.raw - s.raw) <= num.raw_tol + 1e-12 and s.raw_tol <= num.raw_tol * (1 + 1e-9):
+        return True
+    return any(abs(abs(num.value) - abs(s.value) * k) <= num.tol + 1e-12 and s.tol * k <= num.tol * (1 + 1e-9)
+               for k in (1e3, 1e6, 1e9))
+
+
+# Words that say nothing about which figure is meant.
+_GENERIC = set("""about approximately billion million thousand percent compared versus year years quarter
+quarters month months ended ending period periods fiscal total from with which that were this these those
+rose fell increased decreased increase decrease also than after before under over into their there have
+been while other first second third fourth half full prior current same each more less only some such
+were will would could they them its it's per""".split())
+# Abbreviations a claim uses for the words a filing spells out.
+_SPELLED = {"cfo": "operating cash", "capex": "capital expenditures", "fcf": "free cash flow",
+            "eps": "earnings per share", "r&d": "research development", "sg&a": "selling general administrative",
+            "d&a": "depreciation amortization", "opex": "operating expenses", "ttm": "twelve months",
+            "yoy": "year", "etr": "effective tax rate", "bps": "basis points", "cp": "commercial paper"}
+
+
+def _words(text: str) -> set[str]:
+    out = set()
+    for w in re.findall(r"[a-z][a-z&\-']+", text.lower()):
+        for x in _SPELLED.get(w, w).split():
+            x = x.strip("-'")
+            if len(x) >= 4 and x not in _GENERIC:
+                out.add(x[:6])   # a crude stem: "dividends" and "dividend" agree
+    return out
+
+
+def _sentence(text: str, start: int, end: int, limit: int = 400) -> str:
+    """The sentence or table line of ``text`` around [start, end)."""
+    a = start
+    while a > 0 and text[a - 1] != "\n" and not (text[a - 1].isspace() and a > 1 and text[a - 2] in ".!?;"):
+        a -= 1
+    b = end
+    while b < len(text) and text[b] != "\n" and not (text[b] in ".!?;" and (b + 1 == len(text) or text[b + 1].isspace())):
+        b += 1
+    if b < len(text) and text[b] in ".!?;":
+        b += 1
+    if b - a > limit:   # a run-on table or list: keep a window around the figure
+        a = max(a, start - limit // 2)
+        b = min(b, end + limit // 2)
+        while a < start and not text[a].isspace():
+            a += 1
+        while b > end and not text[b - 1].isspace():
+            b -= 1
+    return text[a:b].strip()
+
+
+def quote_claim_figures(claims: list[Claim], documents: dict[str, Document],
+                        stage: str) -> tuple[list[Claim], dict[str, list[Evidence]], list[Flag]]:
+    """Make each figure a claim states quotable. Only quotes count as evidence, so a figure
+    in a claim's wording that none of its quotes holds cannot be used in the memo, even
+    when the filing has it (TXN's 2025 capex). For each such figure, the sentence that
+    holds it is added as a quote, found in the claim's cited documents and then in other
+    passages of the same filings. The quote is copied from the filing, so it is verified
+    like any other; the claim's wording is unchanged. A figure found nowhere gets an
+    advisory flag, as does one found only among unrelated words.
+
+    Returns the claims (with any added quotes), claim id -> quotes added, and flags.
+    Bare integers (counts, model numbers) are not checked."""
+    out: list[Claim] = []
+    added: dict[str, list[Evidence]] = {}
+    flags: list[Flag] = []
+    for c in claims:
+        quoted = [n for e in c.evidence for n in numbers_in(e.quote)]
+        cited = list(dict.fromkeys(e.doc_id for e in c.evidence))
+        filings = {d.split("#", 1)[0] for d in cited}
+        others = [d for d in documents if d not in cited and d.split("#", 1)[0] in filings]
+        new: list[Evidence] = []
+        missing = []
+        for num, na, nb in number_spans(c.text):
+            if num.plain or any(_same_figure(num, q) for q in quoted):
+                continue
+            # The figure must sit among words the claim uses around it, two at least:
+            # "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. The
+            # best-matched passage wins; the claim's cited documents win ties.
+            near = _words(c.text[max(0, na - 80):nb + 30])
+            hit, best = None, MIN_SHARED_WORDS - 1
+            for doc_id in cited + others:
+                doc = documents.get(doc_id)
+                if doc is None:
+                    continue
+                for s, a, b in number_spans(doc.text):
+                    if _same_figure(num, s):
+                        score = len(near & _words(doc.text[max(0, a - 120):b + 30]))
+                        if score > best:
+                            hit, best = (doc_id, _sentence(doc.text, a, b)), score
+            if hit and verify_quote(hit[1], documents[hit[0]].text):
+                ev = Evidence(doc_id=hit[0], quote=hit[1])
+                if ev not in c.evidence and ev not in new:
+                    new.append(ev)
+                quoted += numbers_in(hit[1])
+            else:
+                missing.append(num.text)
+        if new:
+            c = c.model_copy(update={"evidence": [*c.evidence, *new]})
+            added[c.id] = new
+        if missing:
+            flags.append(Flag(code="unquoted_figure", ref=c.id, stage=stage,
+                              message=f"claim {c.id} states {', '.join(missing)}, which neither its quotes nor its "
+                                      "filings' retrieved passages hold: the memo cannot use them"))
+        out.append(c)
+    return out, added, flags
+
+
+def apply_claim_quotes(claims: list[Claim], claim_quotes: dict[str, list[Evidence]]) -> list[Claim]:
+    """A saved run's claims as its drafter saw them: the gated claims plus the quotes
+    ``quote_claim_figures`` added (a state's ``claim_quotes``; none in runs before it)."""
+    return [c.model_copy(update={"evidence": [*c.evidence, *claim_quotes[c.id]]}) if claim_quotes.get(c.id) else c
+            for c in claims]
 
 
 # -- inputs ------------------------------------------------------------------------------
@@ -148,8 +281,13 @@ def numbers_in(text: str) -> list[Number]:
     """Numbers a reader would take as data. Skipped: years (1900-2100), plain integers
     under 10 (counts, ordinals), written dates ("June 27, 2026"), numbers inside
     identifiers (10-K, Q3, 2026-11-20) and model codes with a capital X (777X)."""
+    return [n for n, _, _ in number_spans(text)]
+
+
+def number_spans(text: str) -> list[tuple[Number, int, int]]:
+    """``numbers_in`` with each number's start and end in ``text``."""
     out = []
-    for m in _NUM.finditer(_DATE.sub(" ", text)):
+    for m in _NUM.finditer(_DATE.sub(lambda d: " " * len(d.group(0)), text)):
         sign, dollar, whole, frac, suffix = m.group(1), m.group(2), m.group(3), m.group(4) or "", m.group(5) or ""
         if suffix == "X":
             continue
@@ -159,8 +297,11 @@ def numbers_in(text: str) -> list[Number]:
             continue
         half = 0.5 * 10 ** -len(frac)
         scale = 0.01 if suffix in ("%", "percent") else _SCALE.get(suffix, 1.0)
-        out.append(Number(m.group(0).strip(), (-n if sign else n) * scale, half * scale, suffix, raw=n, raw_tol=half,
-                          plain=not (dollar or frac or suffix or "," in whole)))
+        s, e = m.start(), m.end()
+        while e > s and text[e - 1].isspace():
+            e -= 1
+        out.append((Number(m.group(0).strip(), (-n if sign else n) * scale, half * scale, suffix, raw=n, raw_tol=half,
+                           plain=not (dollar or frac or suffix or "," in whole)), s, e))
     return out
 
 
@@ -201,6 +342,140 @@ def _matches(num: Number, values: list[tuple[float, Unit | None]], sourced: list
     return False
 
 
+# -- where each figure in a paragraph comes from ----------------------------------------
+
+@dataclass(frozen=True)
+class Traced:
+    text: str
+    start: int
+    end: int
+    sources: tuple[str, ...]   # empty: the figure matches nothing the paragraph cites
+
+
+def doc_integers(documents: dict[str, Document] | None) -> set[int]:
+    """Bare integers in the retrieved filings (model numbers, store counts): a paragraph
+    may name them without citing a claim; amounts with $, decimals, separators or units
+    may not."""
+    return {int(x) for d in (documents or {}).values() for x in _INT.findall(d.text)}
+
+
+def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_id: dict[str, Metric],
+                  c_by_id: dict[str, ContextItem], doc_ints: set[int] | None = None) -> list[Traced]:
+    """Each number in the paragraph, with every cited item it matches: a metric or
+    calculation id, a context item, a claim's quote, a calculation's input, or a window in
+    a cited item's name. The number gate flags those that match nothing; the review page
+    shows the rest beside the paragraph."""
+    values: list[tuple[str, float, Unit | None]] = []
+    for mid in p.metric_ids:
+        mv = m_by_id[mid].value if mid in m_by_id else None
+        if mv is not None:
+            values.append((mid, mv, m_by_id[mid].unit))
+    for xid in p.context_ids:
+        xv = c_by_id[xid].value if xid in c_by_id else None
+        if isinstance(xv, (int, float)):
+            values.append((xid, float(xv), c_by_id[xid].unit))
+    # Only quotes are checked against the filing; a claim's own wording is the model's.
+    texts = [(f"{x} quote", e.quote) for x in p.claim_ids if x in claims for e in claims[x].evidence]
+    texts += [(f"{x} track record", c_by_id[x].track_record or "") for x in p.context_ids if x in c_by_id]
+    # A cited calculation's inputs were verified by the calculator: its metrics' values
+    # and the quoted numbers it used count as sources too, and a calculation built on
+    # other calculations brings their inputs.
+    stack, seen = [x for x in p.metric_ids if x in m_by_id], set()
+    while stack:
+        calc = m_by_id[stack.pop()]
+        if calc.id in seen or not calc.snapshot_id.startswith("calc:"):
+            continue
+        seen.add(calc.id)
+        for used in filter(None, calc.snapshot_id[5:].split(";")):
+            if used in m_by_id and m_by_id[used].value is not None:
+                values.append((f"{used} (input to {calc.id})", m_by_id[used].value, m_by_id[used].unit))  # type: ignore[arg-type]
+                stack.append(used)
+            elif "[" in used and used.split("[", 1)[0] in claims:
+                cid = used.split("[", 1)[0]
+                texts += [(f"{cid} quote (input to {calc.id})", e.quote) for e in claims[cid].evidence]
+    sourced = [(label, numbers_in(s)) for label, s in texts]
+    # Windows in a cited item's name or definition ("21-trading-day") are not data.
+    cited_items: list[Metric | ContextItem] = [*(m_by_id[x] for x in p.metric_ids if x in m_by_id),
+                                               *(c_by_id[x] for x in p.context_ids if x in c_by_id)]
+    windows = {int(x) for it in cited_items for s in (it.name, it.definition or "") for x in re.findall(r"\d+", s)}
+    # The as-of date and horizon are blanked to equal-length spaces, so offsets hold.
+    text = p.text
+    for skip in (request.as_of.isoformat(), request.horizon):
+        text = text.replace(skip, " " * len(skip)) if skip else text
+    out = []
+    for num, s, e in number_spans(text):
+        found = [label for label, v, unit in values if _matches(num, [(v, unit)])]
+        found += [label for label, nums in sourced if _matches(num, [], nums)]
+        if _matches(num, [], integers=windows):
+            found.append("a window in a cited item's name")
+        if _matches(num, [], integers=doc_ints):
+            found.append("an integer in the retrieved filings")
+        out.append(Traced(num.text, s, e, tuple(dict.fromkeys(found))))
+    return out
+
+
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?"
+          r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?")
+_DATES = re.compile(
+    r"(?P<iso>\b(?P<y1>\d{4})-(?P<m1>\d{2})-(?P<d1>\d{2})\b)"
+    rf"|(?P<dmy>\b(?P<d2>\d{{1,2}})\s+(?P<m2>{_MONTH})\s+(?P<y2>\d{{4}})\b)"
+    rf"|(?P<mdy>\b(?P<m3>{_MONTH})\s+(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<y3>\d{{4}})\b)"
+    rf"|(?P<my>\b(?P<m4>{_MONTH})\s+(?P<y4>\d{{4}})\b)")
+
+
+def dates_in(text: str) -> list[tuple[str, int, int, int, int, int | None]]:
+    """Dates written in ``text``: (as written, start, end, year, month, day or None for
+    "June 2025")."""
+    out = []
+    for m in _DATES.finditer(text):
+        g = m.groupdict()
+        if g["iso"]:
+            y, mo, d = int(g["y1"]), int(g["m1"]), int(g["d1"])
+        elif g["dmy"]:
+            y, mo, d = int(g["y2"]), _MONTHS[g["m2"][:3].lower()], int(g["d2"])
+        elif g["mdy"]:
+            y, mo, d = int(g["y3"]), _MONTHS[g["m3"][:3].lower()], int(g["d3"])
+        else:
+            y, mo, d = int(g["y4"]), _MONTHS[g["m4"][:3].lower()], None
+        if 1 <= mo <= 12:
+            out.append((m.group(0), m.start(), m.end(), y, mo, d))
+    return out
+
+
+def trace_dates(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_id: dict[str, Metric],
+                c_by_id: dict[str, ContextItem], documents: dict[str, Document] | None = None) -> list[Traced]:
+    """Each date in the paragraph ("2024-12-31", "1 October 2026", "June 2025"), with the
+    cited fields that hold it: a metric's data date, period or public date, a context
+    item's date, track record or definition, a quote's filing date or text, or the as-of
+    date. For the reviewer only:
+    no gate rests on it."""
+    held: list[tuple[str, str]] = [("the as-of date", request.as_of.isoformat())]
+    for mid in p.metric_ids:
+        if mid in m_by_id:
+            m = m_by_id[mid]
+            held += [(f"{mid} data date", m.as_of.isoformat()), (f"{mid} period", m.period or "")]
+            if m.available_date:
+                held.append((f"{mid} public date", m.available_date.isoformat()))
+    for x in p.context_ids:
+        if x in c_by_id:
+            item = c_by_id[x]
+            held += [(f"{x} date", item.as_of.isoformat()), (f"{x} track record", item.track_record or ""),
+                     (f"{x} definition", item.definition or "")]
+    for cid in p.claim_ids:
+        for e in claims[cid].evidence if cid in claims else []:
+            doc = (documents or {}).get(e.doc_id)
+            if doc is not None:
+                held.append((f"{cid} quote's filing date", doc.filed.isoformat()))
+            held.append((f"{cid} quote", e.quote))
+    known = [(label, y, mo, d) for label, s in held for _, _, _, y, mo, d in dates_in(s)]
+    out = []
+    for text, start, end, y, mo, d in dates_in(p.text):
+        found = [label for label, ky, km, kd in known if (ky, km) == (y, mo) and (d is None or kd in (None, d))]
+        out.append(Traced(text, start, end, tuple(dict.fromkeys(found))))
+    return out
+
+
 # -- the memo --------------------------------------------------------------------------
 
 def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], dropped: dict[str, str],
@@ -208,9 +483,7 @@ def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], drop
                documents: dict[str, Document] | None = None) -> list[Flag]:
     flags: list[Flag] = []
     m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
-    # Bare integers in the retrieved filings (model numbers, store counts) may be named
-    # without citing a claim; amounts with $, decimals, separators or units may not.
-    doc_ints = {int(x) for d in (documents or {}).values() for x in _INT.findall(d.text)}
+    doc_ints = doc_integers(documents)
     cited_claims: set[str] = set()
     for i, p in enumerate(memo.paragraphs):
         ref = f"p{i + 1}"
@@ -239,44 +512,10 @@ def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], drop
 
         # Every number must come from a cited metric, calculation or context item, or from
         # the verified quotes of a cited claim.
-        values: list[tuple[float, Unit | None]] = []
-        for mid in p.metric_ids:
-            mv = m_by_id[mid].value if mid in m_by_id else None
-            if mv is not None:
-                values.append((mv, m_by_id[mid].unit))
-        for xid in p.context_ids:
-            xv = c_by_id[xid].value if xid in c_by_id else None
-            if isinstance(xv, (int, float)):
-                values.append((float(xv), c_by_id[xid].unit))
-        # Only quotes are checked against the filing; a claim's own wording is the model's.
-        texts = [e.quote for x in p.claim_ids if x in claims for e in claims[x].evidence]
-        texts += [c_by_id[x].track_record or "" for x in p.context_ids if x in c_by_id]
-        # A cited calculation's inputs were verified by the calculator: its metrics' values
-        # and the quoted numbers it used count as sources too.
-        # A calculation built on other calculations brings their inputs too.
-        stack, seen = [x for x in p.metric_ids if x in m_by_id], set()
-        while stack:
-            calc = m_by_id[stack.pop()]
-            if calc.id in seen or not calc.snapshot_id.startswith("calc:"):
-                continue
-            seen.add(calc.id)
-            for used in filter(None, calc.snapshot_id[5:].split(";")):
-                if used in m_by_id and m_by_id[used].value is not None:
-                    values.append((m_by_id[used].value, m_by_id[used].unit))  # type: ignore[arg-type]
-                    stack.append(used)
-                elif "[" in used and used.split("[", 1)[0] in claims:
-                    texts += [e.quote for e in claims[used.split("[", 1)[0]].evidence]
-        sourced = [n for s in texts for n in numbers_in(s)]
-        # Windows in a cited item's name or definition ("21-trading-day") are not data.
-        cited_items: list[Metric | ContextItem] = [*(m_by_id[x] for x in p.metric_ids if x in m_by_id),
-                       *(c_by_id[x] for x in p.context_ids if x in c_by_id)]
-        names = [s for it in cited_items for s in (it.name, it.definition or "")]
-        windows = {int(x) for name in names for x in re.findall(r"\d+", name)}
-        text = p.text.replace(request.as_of.isoformat(), " ").replace(request.horizon, " ")
-        for num in numbers_in(text):
-            if not _matches(num, values, sourced, windows | doc_ints):
+        for t in trace_numbers(p, request, claims, m_by_id, c_by_id, doc_ints):
+            if not t.sources:
                 flags.append(Flag(code="number_mismatch", ref=ref, stage=stage,
-                                  message=f"paragraph {i + 1}: {num.text!r} matches no cited metric or source"))
+                                  message=f"paragraph {i + 1}: {t.text!r} matches no cited metric or source"))
 
     for cid, claim in claims.items():
         if claim.role == "bear" and cid not in cited_claims:

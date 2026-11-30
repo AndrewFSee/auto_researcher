@@ -440,3 +440,92 @@ def test_by_default_the_verifiers_faults_are_flagged_not_repaired():
 def test_no_findings_no_repair():
     packet, state, llm = _verified([RIGHT])
     assert codes(packet) == [] and not any(c["role"] == "orchestrator_repair" for c in llm.calls)
+
+
+# -- where figures come from: claims' own figures, and the page's trace ----------------
+
+def _claim(text, quote, doc=MDA, cid="c1"):
+    from auto_researcher.workstation.schemas import Claim
+    return Claim(id=cid, text=text, evidence=[{"doc_id": doc.doc_id, "quote": quote}])
+
+
+def test_a_claims_unquoted_figure_gets_the_filings_sentence_as_a_quote():
+    from auto_researcher.llm.moat import verify_quote
+    from auto_researcher.workstation.gates import quote_claim_figures
+    c = _claim("Total debt stood at $3.1 billion at December 31, and leverage was 2.4 times.",
+               "net debt to adjusted EBITDA was 2.4 times")
+    [out], added, flags = quote_claim_figures([c], {MDA.doc_id: MDA}, "claims")
+    assert flags == [] and out.text == c.text and out.evidence[0] == c.evidence[0]
+    [ev] = added["c1"]
+    assert ev.doc_id == MDA.doc_id and ev.quote.startswith("Total debt was $3.1 billion at December 31, 2025")
+    assert verify_quote(ev.quote, MDA.text) and out.evidence[1] == ev
+    # Another passage of the same filing counts; a figure already quoted adds nothing.
+    other = MDA.model_copy(update={"doc_id": MDA.doc_id + "#2", "text": "Capital expenditures were $4.55 billion "
+                                   "compared with $4.82 billion in 2024."})
+    first = MDA.model_copy(update={"doc_id": MDA.doc_id + "#1"})
+    c2 = _claim("Capex fell to $4.55B in 2025 and leverage was 2.4 times.", "net debt to adjusted EBITDA was 2.4 times",
+                doc=first)
+    [_], added, flags = quote_claim_figures([c2], {first.doc_id: first, other.doc_id: other}, "claims")
+    assert flags == [] and [e.doc_id for e in added["c1"]] == [other.doc_id]
+    [_], added, flags = quote_claim_figures([_claim("Leverage was 2.4 times.", "net debt to adjusted EBITDA was 2.4 times")],
+                                            {MDA.doc_id: MDA}, "claims")
+    assert added == {} and flags == []
+
+
+def test_a_figure_found_nowhere_or_among_unrelated_words_is_flagged_not_quoted():
+    from auto_researcher.workstation.gates import quote_claim_figures
+    doc = MDA.model_copy(update={"text": "Our revolving credit facility totaled $14.4 billion at June 30. The plan "
+                                         "reflects a 59.6% equity ratio. We operate 12 plants."})
+    cases = ["EBIT-adjusted earnings were about $14.4B.",           # same figure, unrelated words
+             "The current ratio was about 0.6.",                     # 59.6% is not 0.6
+             "Operating margin was 21.3%."]                          # not in the filing
+    for text in cases:
+        [out], added, [flag] = quote_claim_figures([_claim(text, "We operate 12 plants", doc=doc)],
+                                                   {doc.doc_id: doc}, "claims")
+        assert added == {} and len(out.evidence) == 1 and flag.code == "unquoted_figure" and not flag.blocking
+    # Bare integers (counts, model numbers) are not checked.
+    [_], added, flags = quote_claim_figures([_claim("It runs 14 plants.", "We operate 12 plants", doc=doc)],
+                                            {doc.doc_id: doc}, "claims")
+    assert added == {} and flags == []
+
+
+def test_the_workflow_quotes_claim_figures_for_the_drafter_and_marks_them_in_the_packet():
+    filing = {"claims": [*FILING["claims"], {
+        "id": "c", "section": "s2", "text": "Total debt stood at $3.1 billion at December 31.",
+        "evidence": [{"doc_id": MDA.doc_id, "quote": "net debt to adjusted EBITDA was 2.4 times"}]}]}
+    debt = para("Leverage", "Total debt was $3.1 billion at year end.", ["f3"])
+    packet, state, llm = run(filing=filing, drafts=[draft([*GOOD, debt])])
+    assert codes(packet) == []
+    [ev] = state.claim_quotes["f3"]
+    assert "Total debt was $3.1 billion" in ev.quote
+    seen = next(c for c in next(c for c in llm.calls if c["role"] == "orchestrator_draft")["inputs"]["claims"]
+                if c["id"] == "f3")
+    assert [e["quote"] for e in seen["evidence"]][1] == ev.quote
+    quotes = packet.paragraphs[-1].claims[0].quotes
+    assert [q.found_by_code for q in quotes] == [False, True]
+    assert "(found by code)" in to_markdown(packet)
+    assert state.to_dict()["claim_quotes"]["f3"][0]["quote"] == ev.quote
+
+
+def test_each_figure_and_date_in_a_paragraph_is_traced_to_what_holds_it():
+    from auto_researcher.workstation.gates import trace_dates, trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    claims = {"f1": _claim("Cash trailed income.", "Cash provided by operating activities was $512 million, "
+                                                   "compared with net income of $610 million", cid="f1")}
+    m9 = metric("m9", "ev_to_ebitda_1y_ago", 16.0, "x").model_copy(
+        update={"period": "price 2025-10-15, fundamentals to 2024-12-31"})
+    m_by_id = {m.id: m for m in [*METRICS, m9]}
+    c_by_id = {"x1": MACRO}
+    p = Paragraph(section="s", text="Cash was 84% of income ($512 million); the nowcast is 8% (AUC 0.90); "
+                                    "$9 million is from nowhere.", claim_ids=["f1"], metric_ids=["m2"], context_ids=["x1"])
+    got = {t.text: t.sources for t in trace_numbers(p, req, claims, m_by_id, c_by_id)}
+    assert got == {"84%": ("m2",), "$512 million": ("f1 quote",), "8%": ("x1",), "0.90": ("x1 track record",),
+                   "$9 million": ()}
+    t = next(t for t in trace_numbers(p, req, claims, m_by_id, c_by_id) if t.text == "$512 million")
+    assert p.text[t.start:t.end] == "$512 million"
+    q = Paragraph(section="s", text="The year-ago 16.0x used fundamentals to 2024-12-31 (data to 30 September 2026, "
+                                    "out in June 2025, or on 3 March 2021).", metric_ids=["m9"])
+    got = {t.text: t.sources for t in trace_dates(q, req, claims, m_by_id, c_by_id)}
+    assert got == {"2024-12-31": ("m9 period",), "30 September 2026": ("m9 data date",), "June 2025": (),
+                   "3 March 2021": ()}

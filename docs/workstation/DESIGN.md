@@ -135,6 +135,8 @@ break detection on the stock's returns.
 | `possible_injection` | yes | retrieved text contains instruction-like content |
 | `llm_lookahead` | no | `as_of` is before the model's training cutoff (the model may know what happened) |
 | `calculation_error` | yes | a declared calculation does not evaluate (unknown id, a quoted number not in the claim, a form not allowed) |
+| `unsupported_statement` | no | the verifier finds a statement its cited evidence does not support (advisory) |
+| `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it; shown under the claim on the review page) |
 
 ## Storage
 
@@ -450,6 +452,81 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    windows are reported each with its period and called not comparable, and in a 10-Q
    table the drafter should take the column for the window it means. A second fresh set
    tests it (below).
+
+   **Second fresh set, with the same-window rule** (marked 2026-11-29). Ten more
+   companies, none seen before: GOOGL, TXN, PEP, MCD, SBUX, HON, LMT, ABBV, UPS and
+   CMCSA, as of 2026-10-15. They cost $4.65 at batch prices, all pass, and the
+   verifier's findings were hidden. The reviewer marked 113 paragraphs (limitations
+   paragraphs are not marked):
+   - 95 were right, 15 over, 2 unsure and 1 wrong: 16% not right, against 9% on the
+     first fresh set.
+   - No note describes an inference drawn across windows, against 4, 4 and 5 in the
+     earlier sets. LMT p10 declined to compare EV/EBITDA with a year-ago value built on
+     fundamentals to 2024-12-31, as the rule asks.
+   - 14 paragraphs say figures are not comparable (5 of 136 on the first fresh set).
+     None of these was marked over-cautious.
+
+   Eight of the 18 marks object to figures that are in the evidence on the page:
+   - Four cite the model track records ("AUC 0.936", "switched on in Aug 1998"): CMCSA
+     p10, MCD p9, SBUX p11 and UPS p11. These come from the context item's
+     `track_record`. The same figures were marked right in 9 paragraphs of the earlier
+     sets.
+   - Four cite a metric's basis date: CMCSA p9 "June share count", LMT p10, PEP p12 and
+     TXN p12 "mid-July". These come from the metric's `period` ("price 2026-10-15,
+     fundamentals to 2026-07-15").
+
+   The reviewer checked the eight again and agreed (2026-11-29), so the rate is 10 of
+   113 (9%), level with the first fresh set but with no period mixing. The other ten
+   are inference or framing:
+   - ABBV p5: a caveat not carried through.
+   - GOOGL p7, p8 and p11.
+   - HON p2, p6 and p8.
+   - MCD p7: franchisees' rent to MCD presented as a lease obligation.
+   - SBUX p1: segment figures presented as company-wide.
+   - TXN p7, wrong in the cautious direction: it said the evidence lacks 2025 capex.
+     The analysts' claims f10 and f20 state $4.55B, and the 10-K passage has it, but no
+     quote does, so the drafter would not use it.
+
+   The verifier left 18 flags on 17 paragraphs. Two landed on marked problems (GOOGL
+   p7, HON p6), so it caught 2 of 10 again.
+
+   **Where each figure comes from, on the review page** (2026-11-29). The eight disputed
+   marks were evidence the page showed but the reviewer did not find. Each paragraph now
+   lists every figure and date it states with the item that holds it ("0.936: x1 track
+   record", "2024-12-31: m34 period"), and the figures are underlined in the text with
+   the same answer on hover. Numbers come from `gates.trace_numbers`, the number gate's
+   own matching (the gate flags any number it traces to nothing), so the page and
+   the gate cannot disagree. Dates come from `gates.trace_dates` and are for the reader
+   only. Over the four marked sets, every one of 4,861 numbers in a final paragraph
+   traces, and 519 of 565 dates do. Words such as "mid-July" are not traced.
+
+   **Figures a claim states but does not quote** (2026-11-29). Only quotes count as
+   evidence, so a figure in an analyst's claim that none of its quotes holds cannot be
+   used, even when the filing has it (TXN p7 above). `gates.quote_claim_figures` now
+   runs after the claim gate:
+   - For each figure a claim states that its quotes lack, it looks in the claim's cited
+     passages, then in other passages of the same filings.
+   - It adds the sentence (or the table row's neighbourhood) that holds the figure as a
+     quote. The quote is copied from the filing, so it verifies like any other, and the
+     claim's wording is unchanged.
+   - The passage must state the figure at least as precisely as the claim. A figure is
+     rounded from the filing's, or read from a unitless table number, only with three
+     significant digits.
+   - The passage must also share two words with the claim's wording around the figure,
+     so "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility.
+   - A figure found nowhere gets an advisory `unquoted_figure` flag on the claim.
+   - The added quotes are kept in the state (`claim_quotes`) and marked "found in the
+     filing by code" in the packet and on the page.
+
+   Replayed on the four marked sets (1,510 claims, no API calls):
+   - 881 claims state a figure with a unit.
+   - 279 claims gain 328 quotes, TXN's 2025 capex among them.
+   - 249 claims are flagged, mostly the analyst's own arithmetic or rounding.
+   - Of 30 added quotes checked by hand, 29 were the right passage. The wrong one was
+     PGR's "5%", matched to the right table but the wrong row.
+   - Requiring one shared word instead of two gave about 17 right of 20.
+
+   New runs draft with the added quotes. The saved runs are unchanged.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from auto_researcher.workstation import gates  # noqa: E402
 from auto_researcher.workstation.batch import Batcher, BatchLLM, ReplyCache  # noqa: E402
 from auto_researcher.workstation.schemas import (  # noqa: E402
-    ContextItem, Document, DraftMemo, Metric, Request, ResearchNotes)
+    ContextItem, Document, DraftMemo, Evidence, Metric, Request, ResearchNotes)
 from auto_researcher.workstation.tools import hub, market  # noqa: E402
 from auto_researcher.workstation.verify import Verification, Verifier  # noqa: E402
 
@@ -61,6 +61,8 @@ def load(run: str) -> dict:
     claims = {}
     for slot in ("research_notes", "bear_notes"):
         kept, _, _ = gates.gate_claims(ResearchNotes.model_validate(s[slot]), docs, req.as_of, "claims")
+        kept = gates.apply_claim_quotes(kept, {k: [Evidence.model_validate(e) for e in v]
+                                               for k, v in (s.get("claim_quotes") or {}).items()})
         claims.update({c.id: c for c in kept})
     metrics = [Metric.model_validate(m) for m in [*s["metrics"], *s["calculations"]]]
     metrics = [m if m.definition or m.snapshot_id.startswith("calc:")

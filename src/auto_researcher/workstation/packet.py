@@ -23,6 +23,7 @@ class Quote(BaseModel):
     filed: str
     section: str | None
     quote: str
+    found_by_code: bool = False   # copied from the filing by the gate for a figure the claim states
 
 
 class ClaimView(BaseModel):
@@ -62,9 +63,11 @@ class ReviewPacket(BaseModel):
 
 def _view(c: Claim, state: WorkflowState) -> ClaimView:
     quotes = []
+    added = state.claim_quotes.get(c.id, [])
     for e in c.evidence:
         d = state.documents[e.doc_id]
-        quotes.append(Quote(doc_id=d.doc_id, form=d.form, filed=d.filed.isoformat(), section=d.section, quote=e.quote))
+        quotes.append(Quote(doc_id=d.doc_id, form=d.form, filed=d.filed.isoformat(), section=d.section, quote=e.quote,
+                            found_by_code=e in added))
     return ClaimView(id=c.id, text=c.text, role=c.role, stance=c.stance, quotes=quotes)
 
 
@@ -106,7 +109,8 @@ def to_markdown(packet: ReviewPacket) -> str:
         out += [p.text, ""]
         for c in p.claims:
             for q in c.quotes:
-                out.append(f"> [{c.id}] {q.form} filed {q.filed}{', ' + q.section if q.section else ''}: \"{q.quote}\"")
+                found = " (found by code)" if q.found_by_code else ""
+                out.append(f"> [{c.id}] {q.form} filed {q.filed}{', ' + q.section if q.section else ''}{found}: \"{q.quote}\"")
         for m in p.metrics:
             out.append(f"> [{m.id}] {m.name} = {m.value} {m.unit} ({m.source}, data {m.as_of}, {m.snapshot_id})")
         for x in p.context:

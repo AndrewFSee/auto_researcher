@@ -137,6 +137,11 @@ class Workstation:
         kept_f, dropped_f, fl_f = gates.gate_claims(notes, state.documents, request.as_of, "claims")
         kept_b, dropped_b, fl_b = gates.gate_claims(bear, state.documents, request.as_of, "claims")
         state.add_flags("gate", fl_f + fl_b)
+        # Figures a claim states but does not quote get the filing's sentence as a quote.
+        kept_f, added_f, fq_f = gates.quote_claim_figures(kept_f, state.documents, "claims")
+        kept_b, added_b, fq_b = gates.quote_claim_figures(kept_b, state.documents, "claims")
+        state.write("gate", "claim_quotes", {**added_f, **added_b})
+        state.add_flags("gate", fq_f + fq_b)
         state.add_flags("gate", gates.check_inputs(state.metrics, state.context, request.as_of))
         state.add_flags("gate", gates.check_coverage(plan, state.retrieval, state.metrics, state.context))
         state.add_flags("gate", gates.check_text_vs_numbers(list(state.documents.values()), state.metrics))

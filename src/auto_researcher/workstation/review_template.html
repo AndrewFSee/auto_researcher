@@ -71,6 +71,15 @@ details[open] summary::before { content: "▾ "; }
 .num .v { font-family: var(--mono); text-align: right }
 .num .def { grid-column: 1 / -1; font-size: 12px; color: var(--muted) }
 .num .d { grid-column: 1 / -1; font-size: 11px; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere }
+.fig { text-decoration: underline dotted var(--muted); text-underline-offset: 3px }
+.fig.none { text-decoration: underline wavy var(--wrong) }
+.figs ul { margin: 6px 0 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 13px }
+.figs li { display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 10px }
+.figs .t { font-family: var(--mono); font-variant-numeric: tabular-nums }
+.figs .s { color: var(--muted); overflow-wrap: anywhere }
+.figs .s.none { color: var(--block) }
+.ev .found { color: var(--accent) }
+.ev .unq { font-size: 12px; color: var(--over) }
 .verdicts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
 .verdicts button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer }
 .verdicts button[aria-pressed="true"][data-v="right"] { background: var(--right-bg); border-color: var(--right); color: var(--right) }
@@ -187,7 +196,9 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
     for (const c of p.claims) parts.push(h("div", {class: "claim" + (c.role === "bear" ? " bear" : "")},
       h("div", {class: "src", text: `${c.id} · ${c.role === "bear" ? "bear case" : "filing analyst"} · claim: ${c.text}`}),
       c.quotes.map(q => h("div", {}, h("blockquote", {text: "“" + q.quote + "”"}),
-        h("div", {class: "src", text: `${q.form} filed ${q.filed}${q.section ? " · " + q.section : ""} · ${q.doc_id}`})))));
+        h("div", {class: "src"}, `${q.form} filed ${q.filed}${q.section ? " · " + q.section : ""} · ${q.doc_id}`,
+          q.found_by_code ? h("span", {class: "found", text: " · found in the filing by code"}) : null))),
+      c.unquoted ? h("div", {class: "unq", text: "⚠ " + c.unquoted}) : null));
     for (const m of p.metrics) parts.push(h("div", {class: "num"},
       h("span", {text: `${m.id} · ${m.name}`}), h("span", {class: "v", text: fmt(m.value, m.unit)}),
       h("span", {class: "d", text: `${m.source} · data ${m.as_of}${m.period ? " · " + m.period : ""}${m.available_date ? " · public " + m.available_date : ""}`}),
@@ -202,11 +213,38 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
     return d;
   }
 
+  // The paragraph with each traced figure underlined; hovering shows where it comes from.
+  function ptext(p) {
+    const el = h("div", {class: "ptext"});
+    const figs = (p.figures || []).filter(f => f.kind === "number" || f.sources.length);
+    let at = 0;
+    for (const f of figs) {
+      if (f.start < at) continue;
+      el.append(p.text.slice(at, f.start));
+      el.append(h("span", {class: "fig" + (f.sources.length ? "" : " none"),
+        title: f.sources.length ? "From " + f.sources.join("; ") : "Matches nothing the paragraph cites", text: p.text.slice(f.start, f.end)}));
+      at = f.end;
+    }
+    el.append(p.text.slice(at));
+    return el;
+  }
+
+  function figureList(p) {
+    const figs = (p.figures || []).filter(f => f.kind === "number" || f.sources.length);
+    if (!figs.length) return null;
+    const missing = figs.filter(f => !f.sources.length).length;
+    return h("details", {class: "figs"},
+      h("summary", {text: `Where the figures come from: ${figs.length - missing} of ${figs.length} traced to the evidence`}),
+      h("ul", {}, figs.map(f => h("li", {}, h("span", {class: "t", text: f.text}),
+        h("span", {class: "s" + (f.sources.length ? "" : " none"), text: f.sources.length ? f.sources.join(" · ") : "matches nothing cited"})))));
+  }
+
   function paragraph(m, p) {
     const mk = markOf(m.run).paragraphs[p.ref] || {};
     const art = h("article", {class: "para" + (p.kind === "limitations" ? " limitations" : ""), "data-v": mk.verdict || ""});
     art.append(h("div", {class: "ref", text: `${p.ref}${p.kind === "limitations" ? " · what is missing" : ""}${p.flags.length ? " · " + p.flags.map(f => f.code).join(", ") : ""}`}),
-      h("div", {class: "ptext", text: p.text}));
+      ptext(p));
+    const fl = figureList(p); if (fl) art.append(fl);
     const ev = evidence(p); if (ev) art.append(ev);
     if (p.kind !== "limitations") {
       const row = h("div", {class: "verdicts", role: "group", "aria-label": "Your verdict on " + p.ref});

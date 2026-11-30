@@ -85,4 +85,5 @@ def test_numbers_in_a_claims_own_wording_do_not_count():
                                    FILING["claims"][1]]}
     p = para("Earnings quality", "Operating cash flow trailed net income by $98 million.", ["f1"])
     packet, *_ = run(filing=worded, drafts=[draft([p, *GOOD[1:]])], max_redrafts=0)
-    assert [f.code for f in packet.flags] == ["number_mismatch"]
+    # The claim's own figure is no quote's, so the claim is flagged too (advisory).
+    assert sorted(f.code for f in packet.flags) == ["number_mismatch", "unquoted_figure"]
