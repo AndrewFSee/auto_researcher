@@ -17,9 +17,11 @@ from .schemas import Claim, ContextItem, Document, DraftMemo, Evidence, Flag, Fl
 METRIC_FRESH_DAYS = 120   # fundamentals: a quarter plus the filing lag
 CONTEXT_FRESH_DAYS = 7    # market data and companion outputs
 # A figure a claim states is quoted from a filing passage only when the passage shares
-# this many words with the claim's wording around it. On the four marked sets, 20 of 20
-# sampled two-word matches were the right passage, against about 17 of 20 one-word ones.
-MIN_SHARED_WORDS = 2
+# words with the claim's sentence around it: the fewer the figure's significant digits,
+# the likelier a chance match, so the more words (four digits or more: 1; three: 2;
+# fewer: 3, and from prose only).
+def _shared_words_needed(digits: int) -> int:
+    return 1 if digits >= 4 else 2 if digits == 3 else 3
 
 _INJECTION = re.compile(
     r"ignore (?:all |any )?(?:the )?(?:previous|prior|above|earlier) (?:instructions|prompts?)"
@@ -69,6 +71,16 @@ def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: dat
     return kept, dropped, flags
 
 
+def _digits(num: Number) -> int:
+    """Significant digits as written: "4.55" and "1,380" have three and four, "3%" one."""
+    return len(re.sub(r"\D", "", re.match(r"[-$]*([\d,.]*)", num.text).group(1)).lstrip("0"))  # type: ignore[union-attr]
+
+
+def _specific(num: Number) -> bool:
+    """Three significant digits or more: unlikely to match by chance, unlike "3%"."""
+    return _digits(num) >= 3
+
+
 def _same_figure(num: Number, s: Number) -> bool:
     """Is filing number ``s`` the figure ``num``? Stricter than the memo gate: the filing
     must state it at least as precisely ("1%" is not "1.0%"), and a number as written
@@ -77,8 +89,7 @@ def _same_figure(num: Number, s: Number) -> bool:
     # A figure is rounded from the filing's, or stands for a unitless filing number, only
     # when it is specific enough not to match by chance: three significant digits
     # ("4.55", "1,380"; not "0.6" from "59.6%", nor "$1.5B" from "$1,482 million").
-    digits = re.sub(r"\D", "", re.match(r"[-$]*([\d,.]*)", num.text).group(1)).lstrip("0")  # type: ignore[union-attr]
-    specific = len(digits) >= 3
+    specific = _specific(num)
     if (abs(abs(num.value) - abs(s.value)) <= (num.tol if specific else s.tol) + 1e-12
             and s.tol <= num.tol * (1 + 1e-9) and (s.suffix or not num.suffix)):
         return True
@@ -109,11 +120,11 @@ def _words(text: str) -> set[str]:
         for x in _SPELLED.get(w, w).split():
             x = x.strip("-'")
             if len(x) >= 4 and x not in _GENERIC:
-                out.add(x[:6])   # a crude stem: "dividends" and "dividend" agree
+                out.add((x[:-1] if x.endswith("s") and len(x) > 4 else x)[:6])   # a crude stem: "flows" is "flow"
     return out
 
 
-def _sentence(text: str, start: int, end: int, limit: int = 400) -> str:
+def _sentence(text: str, start: int, end: int, limit: int = 240) -> str:
     """The sentence or table line of ``text`` around [start, end)."""
     a = start
     while a > 0 and text[a - 1] != "\n" and not (text[a - 1].isspace() and a > 1 and text[a - 2] in ".!?;"):
@@ -123,7 +134,8 @@ def _sentence(text: str, start: int, end: int, limit: int = 400) -> str:
         b += 1
     if b < len(text) and text[b] in ".!?;":
         b += 1
-    if b - a > limit:   # a run-on table or list: keep a window around the figure
+    if b - a > limit:   # a run-on table or list: keep a short window around the figure, so
+        # that few other figures ride along (any number in a quote counts as quoted)
         a = max(a, start - limit // 2)
         b = min(b, end + limit // 2)
         while a < start and not text[a].isspace():
@@ -158,17 +170,21 @@ def quote_claim_figures(claims: list[Claim], documents: dict[str, Document],
         for num, na, nb in number_spans(c.text):
             if num.plain or any(_same_figure(num, q) for q in quoted):
                 continue
-            # The figure must sit among words the claim uses around it, two at least:
-            # "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. The
-            # best-matched passage wins; the claim's cited documents win ties.
-            near = _words(c.text[max(0, na - 80):nb + 30])
-            hit, best = None, MIN_SHARED_WORDS - 1
+            # The figure must sit among words of the claim's sentence that holds it:
+            # "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. A short
+            # figure ("3%", "$2.3bn") turns up everywhere, so it needs more shared words
+            # and is taken only from prose: in a table its row is easily the wrong one.
+            # The best-matched passage wins; the claim's cited documents win ties.
+            near = _words(_sentence(c.text, na, nb))
+            hit, best = None, _shared_words_needed(_digits(num)) - 1
             for doc_id in cited + others:
                 doc = documents.get(doc_id)
                 if doc is None:
                     continue
                 for s, a, b in number_spans(doc.text):
                     if _same_figure(num, s):
+                        if not _specific(num) and len(numbers_in(_sentence(doc.text, a, b))) >= 4:
+                            continue   # a table row
                         score = len(near & _words(doc.text[max(0, a - 120):b + 30]))
                         if score > best:
                             hit, best = (doc_id, _sentence(doc.text, a, b)), score

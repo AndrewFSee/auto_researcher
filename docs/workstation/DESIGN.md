@@ -512,21 +512,52 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - The passage must state the figure at least as precisely as the claim. A figure is
      rounded from the filing's, or read from a unitless table number, only with three
      significant digits.
-   - The passage must also share two words with the claim's wording around the figure,
-     so "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility.
+   - The passage must also share words with the claim's sentence that holds the
+     figure, so "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. The
+     fewer the figure's significant digits, the more words: one for four digits or
+     more, two for three, three for fewer.
+   - A short figure ("3%", "$2.3bn") is taken only from prose. In a table its row is
+     easily the wrong one.
+   - Table passages are cut to 240 characters around the figure, because any number
+     in a quote counts as quoted.
    - A figure found nowhere gets an advisory `unquoted_figure` flag on the claim.
    - The added quotes are kept in the state (`claim_quotes`) and marked "found in the
      filing by code" in the packet and on the page.
 
-   Replayed on the four marked sets (1,510 claims, no API calls):
+   Replayed on the four marked sets (1,510 claims, no API calls), with the rules as
+   they now stand:
    - 881 claims state a figure with a unit.
-   - 279 claims gain 328 quotes, TXN's 2025 capex among them.
-   - 249 claims are flagged, mostly the analyst's own arithmetic or rounding.
-   - Of 30 added quotes checked by hand, 29 were the right passage. The wrong one was
-     PGR's "5%", matched to the right table but the wrong row.
-   - Requiring one shared word instead of two gave about 17 right of 20.
+   - 219 claims gain 272 quotes, TXN's 2025 capex among them.
+   - 295 claims are flagged, mostly the analyst's own arithmetic or rounding.
+   - Two samples the rules were not tuned on (40 and 30 figures) were all the right
+     passage.
+
+   The first rules (two words from a window around the figure, any passage) added 328
+   quotes. On hand checks, about 1 in 15 was the wrong passage:
+   - short percentages from the wrong table row (MCD 3%, PEP 3%, PGR 5%, HON 5%);
+   - the same short figure for another item (TXN's distributors at "<20%" read from
+     China's 20%);
+   - words borrowed from the claim's previous sentence (fresh set 3, CSCO p4 below).
+
+   A rule matching on words cannot see a period or segment mismatch. JPM's Q1 2026
+   charge-offs of $2.3bn shared four words with the prior year's $2.3 billion, so code
+   quotes stay labelled on the page for the reviewer.
 
    New runs draft with the added quotes. The saved runs are unchanged.
+
+   **Third fresh set** (run 2026-11-30, awaiting marks). Ten more companies, as of
+   2026-10-15: META, CSCO, AMGN, ABT, RTX, TGT, PG, COST, DIS and LIN. IBM, PFE, GE,
+   the banks, COP and F were left out for missing metrics. They cost $4.35 at batch
+   prices, all pass, and 5 needed one gate repair. This is the first set drafted with
+   claim figures quoted, under the first rules above:
+   - 71 claims gained 89 quotes, and every one of those claims is cited in a memo.
+   - 51 figures in the final memos rest only on a quote the code found.
+   - Checked by hand, 50 of the 51 are right. CSCO p4's "operating income ... up 31%"
+     rests on "Diluted earnings per share increased 31%". The shared words came from
+     the claim's previous sentence, which led to the sentence window above.
+   - Under the current rules, 18 of the 51 would not be supported. Most of them are
+     right figures from table rows, and CSCO p4 is among them. The page shows the
+     quotes as the run made them.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

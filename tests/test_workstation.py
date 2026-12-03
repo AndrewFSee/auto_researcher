@@ -452,12 +452,12 @@ def _claim(text, quote, doc=MDA, cid="c1"):
 def test_a_claims_unquoted_figure_gets_the_filings_sentence_as_a_quote():
     from auto_researcher.llm.moat import verify_quote
     from auto_researcher.workstation.gates import quote_claim_figures
-    c = _claim("Total debt stood at $3.1 billion at December 31, and leverage was 2.4 times.",
+    c = _claim("Operating cash flow was $512 million in 2025, and leverage was 2.4 times.",
                "net debt to adjusted EBITDA was 2.4 times")
     [out], added, flags = quote_claim_figures([c], {MDA.doc_id: MDA}, "claims")
     assert flags == [] and out.text == c.text and out.evidence[0] == c.evidence[0]
     [ev] = added["c1"]
-    assert ev.doc_id == MDA.doc_id and ev.quote.startswith("Total debt was $3.1 billion at December 31, 2025")
+    assert ev.doc_id == MDA.doc_id and ev.quote.startswith("Cash provided by operating activities was $512 million")
     assert verify_quote(ev.quote, MDA.text) and out.evidence[1] == ev
     # Another passage of the same filing counts; a figure already quoted adds nothing.
     other = MDA.model_copy(update={"doc_id": MDA.doc_id + "#2", "text": "Capital expenditures were $4.55 billion "
@@ -489,15 +489,35 @@ def test_a_figure_found_nowhere_or_among_unrelated_words_is_flagged_not_quoted()
     assert added == {} and flags == []
 
 
+def test_a_short_figure_needs_more_shared_words_and_comes_only_from_prose():
+    from auto_researcher.workstation.gates import quote_claim_figures
+    doc = MDA.model_copy(update={"text": (
+        "Segment sales (% change) Industrial 3 % 5 % Consumer 9 % 2 % Total 4 % 3 %\n"
+        "Consumer segment net sales grew 9% on higher volumes in North America. Sales of the Industrial "
+        "segment were $1,482 million.")})
+    def run_one(text):
+        return quote_claim_figures([_claim(text, "Sales of the Industrial segment were $1,482 million", doc=doc)],
+                                   {doc.doc_id: doc}, "claims")
+    # "3%" sits only in a table row: not quoted, however many words the row shares.
+    [_], added, [flag] = run_one("Industrial segment sales rose 3%.")
+    assert added == {} and flag.code == "unquoted_figure"
+    # "9%" is also in a prose sentence that shares three words with the claim.
+    [_], added, flags = run_one("Consumer segment net sales grew 9%.")
+    assert flags == [] and added["c1"][0].quote.startswith("Consumer segment net sales grew 9%")
+    # Two shared words are not enough for a short figure.
+    [_], added, [flag] = run_one("Consumer sales were up 9%.")
+    assert added == {}
+
+
 def test_the_workflow_quotes_claim_figures_for_the_drafter_and_marks_them_in_the_packet():
     filing = {"claims": [*FILING["claims"], {
-        "id": "c", "section": "s2", "text": "Total debt stood at $3.1 billion at December 31.",
+        "id": "c", "section": "s2", "text": "Operating cash flow was $512 million in 2025.",
         "evidence": [{"doc_id": MDA.doc_id, "quote": "net debt to adjusted EBITDA was 2.4 times"}]}]}
-    debt = para("Leverage", "Total debt was $3.1 billion at year end.", ["f3"])
+    debt = para("Leverage", "Operating cash flow was $512 million.", ["f3"])
     packet, state, llm = run(filing=filing, drafts=[draft([*GOOD, debt])])
     assert codes(packet) == []
     [ev] = state.claim_quotes["f3"]
-    assert "Total debt was $3.1 billion" in ev.quote
+    assert "operating activities was $512 million" in ev.quote
     seen = next(c for c in next(c for c in llm.calls if c["role"] == "orchestrator_draft")["inputs"]["claims"]
                 if c["id"] == "f3")
     assert [e["quote"] for e in seen["evidence"]][1] == ev.quote
