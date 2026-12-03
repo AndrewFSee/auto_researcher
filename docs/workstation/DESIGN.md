@@ -129,14 +129,14 @@ break detection on the stock's returns.
 | `number_mismatch` | yes | a number in the prose matches no cited metric |
 | `after_as_of` | yes | evidence or data is dated after `as_of` |
 | `stale_input` | no | data older than its freshness limit |
-| `missing_input` | no | a planned input could not be fetched |
+| `missing_input` | no | a planned input could not be fetched, or metrics use a filing newer than any filing text retrieved (price-based metrics, dated at the last close, do not count) |
 | `bear_case_dropped` | yes | a bear-case claim neither appears nor is listed as omitted |
 | `skill_not_stated` | yes | a paragraph uses a forecast or signal that has no measured track record (the packet prints the record next to every paragraph that cites one) |
 | `possible_injection` | yes | retrieved text contains instruction-like content |
 | `llm_lookahead` | no | `as_of` is before the model's training cutoff (the model may know what happened) |
 | `calculation_error` | yes | a declared calculation does not evaluate (unknown id, a quoted number not in the claim, a form not allowed) |
 | `unsupported_statement` | no | the verifier finds a statement its cited evidence does not support (advisory) |
-| `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it; shown under the claim on the review page) |
+| `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it on this claim; the packet and review page show it under the claim only in a paragraph that uses the figure and cites nothing else that holds it) |
 
 ## Storage
 
@@ -558,6 +558,52 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - Under the current rules, 18 of the 51 would not be supported. Most of them are
      right figures from table rows, and CSCO p4 is among them. The page shows the
      quotes as the run made them.
+
+   Marked 2026-12-03, **not blind**. Nine model reviewers (three each of Opus, Sonnet
+   and Haiku) marked the page with `memo.md` open, which lists the verifier's flags. So
+   this set does not compare with the others:
+   - 30 of 116 paragraphs are not right (28 overstated, 2 wrong): 26%.
+   - The verifier flagged 19 paragraphs, and all 19 were marked not right. In fresh
+     set 2, marked blind, it flagged 17 and 2 were. The reviewers saw its flags, so
+     the agreement says little.
+   - The 11 not-right paragraphs the verifier missed (9%) match fresh set 2's rate.
+   - The reviewers were wrong about the page twice when checked. They said META's
+     "-10.0" traced to five context items (only x6) and that COST's "$297,247M" matched
+     nothing (it traces to f9). Their verdicts are a second opinion, not ground truth.
+
+   What the reviewers said about the page, and what changed:
+   - *Quotes found by code:* mostly right. Four sat under the wrong claim: CSCO's EPS
+     31%, META's headcount sentence under capex guidance, LIN's FY2025 segment table
+     under a currency claim, and PG's segment sentences without the segment's name.
+   - *Figure lists:* useful to find a source, but they flag nothing, and some traces
+     matched by value alone. Tracing (and the number gate, which shares it) now
+     requires a figure and its source to measure the same kind of thing: "1.7%" is no
+     longer traced to "$1.7 billion", nor "3.0x" to "$3.0 billion".
+     - A fetched percentage is not matched by a bare decimal, so a 0.24 value score is
+       not traced to 24.0% volatility. A calculation's percentage may be in points.
+     - A table cell matches as written ("0.4" for $0.4 billion). Scaled by a table's
+       unit, a figure must be precise to within 10% ("$0.8 billion" from 800; not
+       "$1 billion" from 1,409).
+     - "$0" is not traced.
+   - *Claim warnings:* mostly noise. A claim's own quotes are now read the way the
+     gate reads them ("$83" in a table in millions holds $83M, "(2.2)" holds -2.2%,
+     "8.7" holds 8.7%), and spelled amounts count ("thirty percent", "three times").
+     The warning now appears under a claim only when it explains a paragraph's figure
+     that nothing else cited holds. It is gone from the memo-level flags in `memo.md`.
+   - The "latest report's text is missing" flag was false in all ten memos. Price-based
+     metrics carry the last close as their public date, which the check took for a
+     filing. They no longer count.
+   - The memo-wide note on the page lost what was typed after the first save. An update
+     from the store swapped in a new marks object, and the open textarea kept writing
+     to the old one.
+
+   Replayed on the five marked sets (50 memos, 6,171 figures):
+   - Claims flagged fall from 363 to 255, and flagged figures from 598 to 349.
+   - The page would show 0 claim warnings on fresh set 3, against 69 before.
+   - 83 traced sources drop out. A sample of 45 were all coincidences.
+   - Two figures lose every source and would now fail the number gate: PLD's "$2M"
+     (it matched "$2.1 billion") and META's "16%" (it matched "$15.85 billion" by its
+     digits; the run itself had the tax-rate sentence as a code quote).
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

@@ -161,15 +161,14 @@ def quote_claim_figures(claims: list[Claim], documents: dict[str, Document],
     added: dict[str, list[Evidence]] = {}
     flags: list[Flag] = []
     for c in claims:
-        quoted = [n for e in c.evidence for n in numbers_in(e.quote)]
         cited = list(dict.fromkeys(e.doc_id for e in c.evidence))
         filings = {d.split("#", 1)[0] for d in cited}
         others = [d for d in documents if d not in cited and d.split("#", 1)[0] in filings]
         new: list[Evidence] = []
         missing = []
-        for num, na, nb in number_spans(c.text):
-            if num.plain or any(_same_figure(num, q) for q in quoted):
-                continue
+        for num, na, nb in _unquoted_spans(c):
+            if new and _matches(num, [], [n for e in new for n in source_numbers(e.quote)]):
+                continue   # a sentence added for an earlier figure holds this one too
             # The figure must sit among words of the claim's sentence that holds it:
             # "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. A short
             # figure ("3%", "$2.3bn") turns up everywhere, so it needs more shared words
@@ -192,7 +191,6 @@ def quote_claim_figures(claims: list[Claim], documents: dict[str, Document],
                 ev = Evidence(doc_id=hit[0], quote=hit[1])
                 if ev not in c.evidence and ev not in new:
                     new.append(ev)
-                quoted += numbers_in(hit[1])
             else:
                 missing.append(num.text)
         if new:
@@ -200,10 +198,29 @@ def quote_claim_figures(claims: list[Claim], documents: dict[str, Document],
             added[c.id] = new
         if missing:
             flags.append(Flag(code="unquoted_figure", ref=c.id, stage=stage,
-                              message=f"claim {c.id} states {', '.join(missing)}, which neither its quotes nor its "
-                                      "filings' retrieved passages hold: the memo cannot use them"))
+                              message=f"claim {c.id} states {', '.join(missing)}, which none of its quotes hold and "
+                                      "no sentence of its filings states among the claim's words: the memo cannot "
+                                      "use them on this claim"))
         out.append(c)
     return out, added, flags
+
+
+def _unquoted_spans(c: Claim) -> list[tuple[Number, int, int]]:
+    """The figures in a claim's wording that none of its quotes hold, matched as the
+    number gate matches them: a quote's "$83" in a table in millions holds "$83M", its
+    "(2.2)" holds "-2.2%" and its "thirty percent" holds "30%". Bare integers (counts,
+    model numbers) are not checked."""
+    quoted = [n for e in c.evidence for n in source_numbers(e.quote)]
+    return [(n, a, b) for n, a, b in number_spans(c.text) if not n.plain and not _matches(n, [], quoted)]
+
+
+def unquoted_stated(traced: list[Traced], claim: Claim) -> list[str]:
+    """The claim's unquoted figures that explain a figure of the paragraph that nothing it
+    cites holds (``traced``: the paragraph's ``trace_numbers``): what the "figure not
+    quoted" warning shows the reader. A figure the paragraph does not use, or traces to
+    another quote or a calculation, is the drafter's concern only."""
+    untraced = [numbers_in(t.text)[0] for t in traced if not t.sources and numbers_in(t.text)]
+    return [n.text for n, _, _ in _unquoted_spans(claim) if any(_matches(u, [], [n]) for u in untraced)]
 
 
 def apply_claim_quotes(claims: list[Claim], claim_quotes: dict[str, list[Evidence]]) -> list[Claim]:
@@ -248,9 +265,11 @@ def check_coverage(plan: Plan, retrieval: dict[str, list[str]], metrics: list[Me
 def check_text_vs_numbers(documents: list[Document], metrics: list[Metric], slack_days: int = 3) -> list[Flag]:
     """Flag metrics computed from a filing newer than any filing text the analysts read (the
     filing store can lag the facts): the memo would pair this quarter's numbers with last
-    quarter's words."""
+    quarter's words. A metric built on prices (market cap, P/E) is public at the last close,
+    which is no filing: only its fundamentals, which come as metrics of their own, count."""
     latest_text = max((d.filed for d in documents), default=None)
     newer = sorted({m.available_date for m in metrics if m.available_date is not None
+                    and "ohlcv/" not in m.snapshot_id
                     and (latest_text is None or (m.available_date - latest_text).days > slack_days)})
     if not newer:
         return []
@@ -321,10 +340,57 @@ def number_spans(text: str) -> list[tuple[Number, int, int]]:
     return out
 
 
-def _candidates(value: float, unit: Unit | None) -> list[float]:
+_WORD_NUMS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen".split())}
+_WORD_NUMS.update({w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)})
+_SPELLED_NUM = re.compile(
+    r"\b(" + "|".join(sorted(_WORD_NUMS, key=len, reverse=True)) + r")(?:[- ](one|two|three|four|five|six|seven|eight|nine))?"
+    r"\s+(percent|times|billion|million|thousand)\b", re.I)
+
+
+def source_numbers(text: str) -> list[Number]:
+    """Numbers in a quote or other source text: ``numbers_in`` plus amounts spelled out
+    with a unit ("thirty percent", "three times"), which filings write and memos do not.
+    Bare number words ("two segments") stay counts."""
+    out = numbers_in(text)
+    for m in _SPELLED_NUM.finditer(text):
+        n = _WORD_NUMS[m.group(1).lower()] + (_WORD_NUMS[m.group(2).lower()] if m.group(2) else 0)
+        unit = m.group(3).lower()
+        suffix = {"percent": "percent", "times": "x"}.get(unit, unit)
+        scale = 0.01 if unit == "percent" else _SCALE.get(unit, 1.0)
+        out.append(Number(m.group(0), n * scale, 0.5 * scale, suffix, raw=float(n), raw_tol=0.5))
+    return out
+
+
+def _kind(num: Number) -> str:
+    """What a number measures, as written: a percentage, a multiple, an amount ($ or a
+    scale word), or "" when it does not say (a table cell, "1.47")."""
+    if num.suffix in ("%", "percent"):
+        return "%"
+    if num.suffix in ("x", "×"):
+        return "x"
+    return "$" if "$" in num.text or num.suffix in _SCALE else ""
+
+
+def _same_kind(a: Number, b: Number) -> bool:
+    """"1.7%" is not "$1.7 billion", nor "3.0x" "$3.0 billion"; a number that does not say
+    what it measures may be either."""
+    ka, kb = _kind(a), _kind(b)
+    return not ka or not kb or ka == kb
+
+
+# The units a cited value may have for a figure of each kind ("" may stand for any).
+_KIND_UNITS: dict[str, tuple[str, ...]] = {"%": ("pct", "ratio"), "x": ("x", "ratio"), "$": ("usd", "count")}
+
+
+def _candidates(value: float, unit: Unit | None, points: bool = True) -> list[float]:
     """Ways a value can be written without a suffix: as is, as a percentage, or (for
-    dollars) in thousands, millions or billions."""
-    c = [value]
+    dollars) in thousands, millions or billions. With ``points`` False, a percentage is
+    a fraction (0.24 for 24%), so it is written "24.0", not "0.24": as a bare decimal it
+    matched unrelated scores (a 0.24 value score to 24.0% volatility). A calculation's
+    percentage may be in points (3.7 for a 3.7-point change), so it may be written as is."""
+    c = [] if unit == "pct" and not points else [value]
     if unit in ("pct", "ratio"):
         c.append(value * 100)
     if unit == "usd":
@@ -333,21 +399,36 @@ def _candidates(value: float, unit: Unit | None) -> list[float]:
 
 
 def _matches(num: Number, values: list[tuple[float, Unit | None]], sourced: list[Number] | None = None,
-             integers: set[int] | None = None) -> bool:
+             integers: set[int] | None = None, points: bool = True) -> bool:
     """Does ``num`` come from a cited value, from a number in cited text (also as written,
     for tables that state their unit once: "15.5" read as "$15.5bn"), or, for a bare
     integer, from the integers allowed (metric windows, numbers in the retrieved filings)?"""
     if num.plain and integers and int(num.raw) in integers:
         return True
     for s in sourced or []:
-        if abs(abs(num.value) - abs(s.value)) <= num.tol + 1e-12 or abs(num.raw - s.raw) <= num.raw_tol + 1e-12:
+        # A figure and its source must measure the same kind of thing: "1.7%" is not
+        # "$1.7 billion". A source that does not say (a table cell) may be either.
+        if not _same_kind(num, s):
+            continue
+        if abs(abs(num.value) - abs(s.value)) <= num.tol + 1e-12:
             return True
-        # Filing tables state their unit once ("in millions"): 21,155 may be written $21.2bn.
-        if not s.suffix and any(abs(abs(num.value) - abs(s.value) * k) <= num.tol + 1e-12 for k in (1e3, 1e6, 1e9)):
+        # Filing tables state their unit once: a cell "0.4" in a table in billions may be
+        # written $0.4 billion, "8.7" in a table of percentages 8.7%, and a bare "2.8" may
+        # be the source's "2.8%". Two numbers that both state a scale must agree on it.
+        if (not s.suffix or not num.suffix) and abs(num.raw - s.raw) <= num.raw_tol + 1e-12:
             return True
+        # Scaled ("in millions": 21,155 written $21.2bn, 800 written $0.8 billion), a coarse
+        # figure ("$1billion", "$5billion": half a unit is 10% or more of it) would match
+        # half a table, so it may not be.
+        if not s.suffix and num.tol < 0.1 * abs(num.value) and any(
+                abs(abs(num.value) - abs(s.value) * k) <= num.tol + 1e-12 for k in (1e3, 1e6, 1e9)):
+            return True
+    kind = _kind(num)
     for v, unit in values:
+        if kind and unit is not None and unit not in _KIND_UNITS[kind]:
+            continue
         if not num.suffix:
-            cands = _candidates(v, unit)
+            cands = _candidates(v, unit, points)
         elif num.suffix in ("x", "×"):
             cands = [v] if unit in ("x", None, "ratio") else []
         else:
@@ -381,15 +462,16 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
     calculation id, a context item, a claim's quote, a calculation's input, or a window in
     a cited item's name. The number gate flags those that match nothing; the review page
     shows the rest beside the paragraph."""
-    values: list[tuple[str, float, Unit | None]] = []
+    # (label, value, unit, whether a percentage may be in points: only a calculation's)
+    values: list[tuple[str, float, Unit | None, bool]] = []
     for mid in p.metric_ids:
         mv = m_by_id[mid].value if mid in m_by_id else None
         if mv is not None:
-            values.append((mid, mv, m_by_id[mid].unit))
+            values.append((mid, mv, m_by_id[mid].unit, m_by_id[mid].snapshot_id.startswith("calc:")))
     for xid in p.context_ids:
         xv = c_by_id[xid].value if xid in c_by_id else None
         if isinstance(xv, (int, float)):
-            values.append((xid, float(xv), c_by_id[xid].unit))
+            values.append((xid, float(xv), c_by_id[xid].unit, False))
     # Only quotes are checked against the filing; a claim's own wording is the model's.
     texts = [(f"{x} quote", e.quote) for x in p.claim_ids if x in claims for e in claims[x].evidence]
     texts += [(f"{x} track record", c_by_id[x].track_record or "") for x in p.context_ids if x in c_by_id]
@@ -404,12 +486,13 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
         seen.add(calc.id)
         for used in filter(None, calc.snapshot_id[5:].split(";")):
             if used in m_by_id and m_by_id[used].value is not None:
-                values.append((f"{used} (input to {calc.id})", m_by_id[used].value, m_by_id[used].unit))  # type: ignore[arg-type]
+                values.append((f"{used} (input to {calc.id})", m_by_id[used].value, m_by_id[used].unit,  # type: ignore[arg-type]
+                               m_by_id[used].snapshot_id.startswith("calc:")))
                 stack.append(used)
             elif "[" in used and used.split("[", 1)[0] in claims:
                 cid = used.split("[", 1)[0]
                 texts += [(f"{cid} quote (input to {calc.id})", e.quote) for e in claims[cid].evidence]
-    sourced = [(label, numbers_in(s)) for label, s in texts]
+    sourced = [(label, source_numbers(s)) for label, s in texts]
     # Windows in a cited item's name or definition ("21-trading-day") are not data.
     cited_items: list[Metric | ContextItem] = [*(m_by_id[x] for x in p.metric_ids if x in m_by_id),
                                                *(c_by_id[x] for x in p.context_ids if x in c_by_id)]
@@ -420,7 +503,9 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
         text = text.replace(skip, " " * len(skip)) if skip else text
     out = []
     for num, s, e in number_spans(text):
-        found = [label for label, v, unit in values if _matches(num, [(v, unit)])]
+        if num.value == 0:   # "$0" says "none", and matches every empty metric: not traced
+            continue
+        found = [label for label, v, unit, pts in values if _matches(num, [(v, unit)], points=pts)]
         found += [label for label, nums in sourced if _matches(num, [], nums)]
         if _matches(num, [], integers=windows):
             found.append("a window in a cited item's name")

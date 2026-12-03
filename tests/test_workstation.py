@@ -205,6 +205,14 @@ def test_numbers_newer_than_the_filing_text_are_flagged():
     assert not packet.review_required
 
 
+def test_a_price_based_metric_dated_at_the_last_close_is_not_a_newer_filing():
+    # Market cap and P/E are public at the last close; that date is no filing.
+    priced = METRICS[2].model_copy(update={"available_date": date(2026, 11, 3),
+                                           "snapshot_id": "ohlcv/ACME@2026-11-03+facts/ACME@2025-12-31"})
+    packet, *_ = run(metrics=[*METRICS[:2], priced])
+    assert not any(f.ref == "filings" for f in packet.flags)
+
+
 def test_lookahead_flag_for_dates_before_the_training_cutoff():
     assert check_lookahead(AS_OF, date(2026, 6, 1)) == []
     packet, *_ = run(cutoff=date(2027, 1, 1))
@@ -549,3 +557,69 @@ def test_each_figure_and_date_in_a_paragraph_is_traced_to_what_holds_it():
     got = {t.text: t.sources for t in trace_dates(q, req, claims, m_by_id, c_by_id)}
     assert got == {"2024-12-31": ("m9 period",), "30 September 2026": ("m9 data date",), "June 2025": (),
                    "3 March 2021": ()}
+
+
+def test_a_figure_is_traced_only_to_a_source_of_the_same_kind():
+    from auto_researcher.workstation.gates import trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    quote = ("Sales rose 1.7% to $3.0 billion. (in millions) Promotions 1,409 Restructuring 800 "
+             "Separation 0.4 Margin 8.7 Coupons 0 Rebates 24.0")
+    claims = {"f1": _claim("Sales rose.", quote, doc=MDA.model_copy(update={"text": quote}), cid="f1")}
+    vol = metric("m5", "volatility_63d", 0.24, "pct")
+    calc = metric("c1", "Change in rebates (percentage points)", 3.7, "pct").model_copy(update={"snapshot_id": "calc:m1"})
+    m_by_id = {m.id: m for m in [*METRICS, vol, calc]}
+
+    def sources(text, metrics=()):
+        p = Paragraph(section="s", text=text, claim_ids=["f1"], metric_ids=list(metrics))
+        return {t.text: t.sources for t in trace_numbers(p, req, claims, m_by_id, {})}
+    # A percentage is not a dollar amount, nor a multiple one.
+    assert sources("Up 1.7% to $3.0 billion; $1.7 billion; 3.0x.") == {
+        "1.7%": ("f1 quote",), "$3.0 billion": ("f1 quote",), "$1.7 billion": (), "3.0x": ()}
+    # A table states its unit once: a cell as written, or scaled when the figure is precise.
+    assert sources("Separation $0.4 billion; restructuring $0.8 billion; margin 8.7%; promotions $1 billion.") == {
+        "$0.4 billion": ("f1 quote",), "$0.8 billion": ("f1 quote",), "8.7%": ("f1 quote",), "$1 billion": ()}
+    # A fetched percentage is written 24.0 or 24.0%, not 0.24; a calculation may be in points.
+    assert sources("Volatility 24.0%, a 0.24 score; rebates up 3.7 points.", ["m5", "c1"]) == {
+        "24.0%": ("m5", "f1 quote"), "0.24": (), "3.7": ("c1",)}
+    # "$0" says "none": it is not traced, so it matches nothing by chance either.
+    assert sources("Coupons were $0.") == {}
+
+
+def test_a_claims_own_quotes_hold_a_figure_in_any_form_the_filing_writes_it():
+    from auto_researcher.workstation.gates import quote_claim_figures
+    doc = MDA.model_copy(update={"text": "The tables are in millions."})
+    cases = [("Interest income was $83M.", "Interest income 83 72"),
+             ("Comparable sales fell 2.2%.", "Comparable sales (2.2) 3.1"),
+             ("Digital sales rose 8.7%.", "Digital 8.7 7.5"),
+             ("The stake is 30%.", "we own thirty percent of the venture"),
+             ("Leverage may not exceed 3x.", "debt may not exceed three times EBITDA")]
+    for text, quote in cases:
+        [_], added, flags = quote_claim_figures([_claim(text, quote, doc=doc)], {doc.doc_id: doc}, "claims")
+        assert (added, flags) == ({}, []), text
+    # A bare number word is a count, not a figure.
+    from auto_researcher.workstation.gates import source_numbers
+    assert [n.text for n in source_numbers("two segments grew thirty percent")] == ["thirty percent"]
+
+
+def test_the_unquoted_warning_shows_only_where_a_paragraph_relies_on_the_figure():
+    from auto_researcher.workstation.gates import trace_numbers, unquoted_stated
+    from auto_researcher.workstation.schemas import Paragraph
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    c = _claim("Revenue was $431M and cash flow $512 million.", "Cash provided by operating activities was $512 million",
+               cid="f1")
+    sibling = _claim("Revenue was reported.", "Revenue was $431 million", cid="f2")
+
+    def shown(text, cited):
+        p = Paragraph(section="s", text=text, claim_ids=cited)
+        return unquoted_stated(trace_numbers(p, req, {"f1": c, "f2": sibling}, {}, {}), c)
+    assert shown("Cash flow was $512 million.", ["f1"]) == []            # quoted
+    assert shown("Revenue was $431M.", ["f1"]) == ["$431M"]               # nothing else holds it
+    assert shown("Revenue was $431M.", ["f1", "f2"]) == []                # another quote holds it
+    assert shown("Revenue grew.", ["f1"]) == []                           # not used here
+    # The memo-level flags in the packet leave the warning to its claim.
+    filing = {"claims": [*FILING["claims"], {"id": "c", "section": "s2", "text": "Revenue was $431M.",
+                                              "evidence": [{"doc_id": MDA.doc_id, "quote": "net debt to adjusted EBITDA was 2.4 times"}]}]}
+    packet, state, _ = run(filing=filing)
+    assert any(f.code == "unquoted_figure" for f in state.flags)
+    assert "unquoted_figure" not in to_markdown(packet)

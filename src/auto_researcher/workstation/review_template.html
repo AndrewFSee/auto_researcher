@@ -284,9 +284,9 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
     const ov = h("div", {class: "verdicts", role: "group", "aria-label": "Overall verdict"});
     for (const [v, label] of OVERALL) ov.append(h("button", {type: "button", "data-v": v === "useful" ? "right" : v === "edits" ? "over" : "wrong",
       "aria-pressed": String(mk.overall === v), disabled: canWrite ? null : "", onclick: () => {
-        mk.overall = mk.overall === v ? null : v; renderMemo(); renderIndex(); save(m); }}, label));
+        const cur = markOf(m.run); cur.overall = cur.overall === v ? null : v; renderMemo(); renderIndex(); save(m); }}, label));
     const note = h("textarea", {id: `overall-${docId(m.run)}`, placeholder: "Overall: what would make this memo useful?", "aria-label": "Overall note",
-      disabled: canWrite ? null : "", oninput: e => { mk.note = e.target.value; saveSoon(m); }});
+      disabled: canWrite ? null : "", oninput: e => { markOf(m.run).note = e.target.value; saveSoon(m); }});
     note.value = mk.note || "";
     main.append(h("div", {class: "overall"}, h("h3", {text: "The memo as a whole"}), ov, note));
     const lists = [];
@@ -320,7 +320,9 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
         for (const doc of snap.docs) {
           const body = doc.data(); if (!body || !body.run) continue;
           if (pending[body.run] > 0 || noteTimers[body.run]) continue;  // this view's own edits are newer
-          marks[body.run] = {paragraphs: {...(body.paragraphs || {})}, overall: body.overall || null, note: body.note || ""};
+          // Fill the existing object rather than replace it: a textarea built earlier still
+          // writes to it, so typing after an update is kept.
+          Object.assign(markOf(body.run), {paragraphs: {...(body.paragraphs || {})}, overall: body.overall || null, note: body.note || ""});
         }
         if (!snap.metadata.fromCache) $("#saveState").textContent = canWrite ? "Marks save as you go" : "Read-only view";
         const active = document.activeElement;

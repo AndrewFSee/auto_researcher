@@ -24,7 +24,7 @@ from auto_researcher.workstation import gates  # noqa: E402
 from auto_researcher.workstation.batch import BATCH_DISCOUNT  # noqa: E402
 from auto_researcher.workstation.claude import call_cost  # noqa: E402
 from auto_researcher.workstation.schemas import (  # noqa: E402
-    BLOCKING, ContextItem, Document, DraftMemo, Evidence, Metric, Request, ResearchNotes)
+    BLOCKING, Claim, ContextItem, Document, DraftMemo, Evidence, Metric, Request, ResearchNotes)
 
 TEMPLATE = ROOT / "src" / "auto_researcher" / "workstation" / "review_template.html"
 RUNS = ROOT / "data" / "workstation" / "runs"
@@ -35,10 +35,8 @@ OUT = ROOT / "data" / "workstation" / "review"
 VERIFIER_FLAGS = {"unsupported_statement"}
 
 
-def figures(state: dict) -> list[list[dict]]:
-    """For each paragraph of the final draft, where each figure and date in it comes from
-    (gates.trace_numbers, the number gate's own matching, and gates.trace_dates). Where a
-    date and a number overlap ("24 July 2026"), the date comes first and the page shows it."""
+def drafter_claims(state: dict) -> dict[str, Claim]:
+    """The claims as the drafter saw them: gated, with the quotes the code added."""
     req = Request.model_validate(state["request"])
     docs = {k: Document.model_validate(v) for k, v in state["documents"].items()}
     added = {k: [Evidence.model_validate(e) for e in v] for k, v in (state.get("claim_quotes") or {}).items()}
@@ -47,6 +45,15 @@ def figures(state: dict) -> list[list[dict]]:
         if state.get(slot):
             kept, _, _ = gates.gate_claims(ResearchNotes.model_validate(state[slot]), docs, req.as_of, "claims")
             claims.update({c.id: c for c in gates.apply_claim_quotes(kept, added)})
+    return claims
+
+
+def figures(state: dict, claims: dict[str, Claim]) -> list[list[dict]]:
+    """For each paragraph of the final draft, where each figure and date in it comes from
+    (gates.trace_numbers, the number gate's own matching, and gates.trace_dates). Where a
+    date and a number overlap ("24 July 2026"), the date comes first and the page shows it."""
+    req = Request.model_validate(state["request"])
+    docs = {k: Document.model_validate(v) for k, v in state["documents"].items()}
     m_by_id = {m["id"]: Metric.model_validate(m) for m in [*state["metrics"], *(state.get("calculations") or [])]}
     c_by_id = {c["id"]: ContextItem.model_validate(c) for c in state["context"]}
     doc_ints = gates.doc_integers(docs)
@@ -59,26 +66,33 @@ def figures(state: dict) -> list[list[dict]]:
     return out
 
 
-def memo_data(row: dict, hide: set[str] = frozenset()) -> dict:
+def unquoted(figs: list[dict], claim: Claim | None) -> str | None:
+    """A claim's figures that no quote holds, shown under the claim only where they explain
+    a figure of the paragraph that nothing it cites holds: the rest concern the drafter."""
+    untraced = [gates.Traced(f["text"], f["start"], f["end"], ()) for f in figs if f["kind"] == "number" and not f["sources"]]
+    got = gates.unquoted_stated(untraced, claim) if claim and untraced else []
+    return (f"this paragraph uses {', '.join(got)} from the claim's wording, which none of its quotes hold"
+            if got else None)
+
+
+def memo_data(row: dict, hide: frozenset[str] | set[str] = frozenset()) -> dict:
     folder = RUNS / row["run"]
     packet = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
     state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
     kinds = [p.get("kind", "analysis") for p in state["drafts"][-1]["paragraphs"]]
-    traced = figures(state)
-    # A claim whose stated figures no quote holds is flagged on the claim, not the memo:
-    # most memos have a dozen such claims, and only the cited ones matter to a paragraph.
-    unquoted = {f["ref"]: f["message"] for f in packet["flags"] if f["code"] == "unquoted_figure"}
+    claims = drafter_claims(state)
+    traced = figures(state, claims)
     # What the memo's calls cost when they were made (a rerun served from the cache logs
     # them at no cost), at batch prices.
     audit = [json.loads(line) for line in (folder / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
-    calls = next((e["calls"] for e in audit if e["event"] == "llm_usage"), [])
+    calls: list[dict] = next((e["calls"] for e in audit if e["event"] == "llm_usage"), [])
     cost = sum((call_cost(c["model"], c["usage"]) or 0) * BATCH_DISCOUNT for c in calls if c.get("usage"))
     paragraphs = []
     for p, kind, figs in zip(packet["paragraphs"], kinds, traced):
         paragraphs.append({
             "ref": p["ref"], "section": p["section"], "kind": kind, "text": p["text"], "figures": figs,
             "claims": [{"id": c["id"], "role": c["role"], "text": c["text"], "quotes": c["quotes"],
-                        "unquoted": unquoted.get(c["id"])} for c in p["claims"]],
+                        "unquoted": unquoted(figs, claims.get(c["id"]))} for c in p["claims"]],
             "metrics": [{k: m.get(k) for k in ("id", "name", "value", "unit", "source", "as_of", "available_date", "period", "definition")}
                         for m in p["metrics"]],
             "context": [{k: x.get(k) for k in ("id", "name", "value", "unit", "source", "as_of", "track_record", "definition")}
