@@ -581,9 +581,56 @@ def test_a_figure_is_traced_only_to_a_source_of_the_same_kind():
         "$0.4 billion": ("f1 quote",), "$0.8 billion": ("f1 quote",), "8.7%": ("f1 quote",), "$1 billion": ()}
     # A fetched percentage is written 24.0 or 24.0%, not 0.24; a calculation may be in points.
     assert sources("Volatility 24.0%, a 0.24 score; rebates up 3.7 points.", ["m5", "c1"]) == {
-        "24.0%": ("m5", "f1 quote"), "0.24": (), "3.7": ("c1",)}
+        "24.0%": ("m5", "f1 quote"), "0.24": (), "3.7 points": ("c1",)}
     # "$0" says "none": it is not traced, so it matches nothing by chance either.
     assert sources("Coupons were $0.") == {}
+
+
+def test_points_and_basis_points_are_figures_of_their_own_kind():
+    from auto_researcher.workstation.gates import numbers_in, trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    # Read with the unit attached or not; "b" and "bn" stay billions.
+    got = [(n.text, n.suffix) for n in numbers_in("Spreads are 144bps; margin up 230 basis points, 2.3pp, "
+                                                  "1.5 percentage points; capex $3.0b and $15.5bn.")]
+    assert got == [("144bps", "bps"), ("230 basis points", "bps"), ("2.3pp", "pts"),
+                   ("1.5 percentage points", "pts"), ("$3.0b", "b"), ("$15.5bn", "bn")]
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    quote = "Gross margin expanded 2.3 percentage points; currency added 1.5% to sales."
+    claims = {"f1": _claim("Margins rose.", quote, doc=MDA.model_copy(update={"text": quote}), cid="f1")}
+    baa = ContextItem(id="x3", name="baa_spread_bps", value=144.0, unit=None, as_of=AS_OF, source="fixture", max_age_days=7)
+    pe = metric("m9", "pe_ttm", 15.74, "x")
+    m_by_id = {m.id: m for m in [*METRICS, pe]}
+
+    def sources(text):
+        p = Paragraph(section="s", text=text, claim_ids=["f1"], metric_ids=["m9"], context_ids=["x3"])
+        return {t.text: t.sources for t in trace_numbers(p, req, claims, m_by_id, {"x3": baa})}
+    # A spread kept in basis points; a change in points from a quote's points or its percentage.
+    assert sources("The Baa spread is 144bps. Margin rose 230 basis points; FX added 1.5 points.") == {
+        "144bps": ("x3",), "230 basis points": ("f1 quote",), "1.5 points": ("f1 quote",)}
+    # Points are not a multiple: "15.7 points" is not a 15.74x P/E.
+    assert sources("Returns lagged by 15.7 points; P/E is 15.7x.") == {"15.7 points": (), "15.7x": ("m9",)}
+
+
+def test_a_source_that_matches_in_value_only_is_labelled_and_listed_last():
+    from auto_researcher.workstation.gates import trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    doc = MDA.model_copy(update={"text": "x"})
+    claims = {"f1": _claim("Litigation.", "settlement payments of approximately $3.0 billion a year", doc=doc, cid="f1"),
+              "f2": _claim("Liquidity.", "$3.0 billion was available under the revolving credit facility", doc=doc, cid="f2"),
+              "f3": _claim("Table.", "$ 3.0 $ 2.8 $ 2.1", doc=doc, cid="f3")}
+    divs = metric("m19", "dividends_ttm", 1.5e9, "usd")
+
+    def traced(text, cites):
+        p = Paragraph(section="s", text=text, claim_ids=cites, metric_ids=["m19"])
+        [t] = trace_numbers(p, req, claims, {"m19": divs}, {})
+        return t.sources, t.value_only
+    # The settlement quote shares no word with the facility sentence, while the facility quote does.
+    assert traced("MO had $3.0 billion available under its credit facility.", ["f1", "f2"]) == (
+        ("f2 quote", "f1 quote"), ("f1 quote",))
+    # Not judged when no source shares a word (a price names nothing), nor a row with no label.
+    assert traced("Acquisitions took $1.5B.", []) == (("m19",), ())
+    assert traced("The facility holds $3.0 billion.", ["f3", "f2"]) == (("f3 quote", "f2 quote"), ())
 
 
 def test_a_claims_own_quotes_hold_a_figure_in_any_form_the_filing_writes_it():

@@ -78,6 +78,7 @@ details[open] summary::before { content: "▾ "; }
 .figs .t { font-family: var(--mono); font-variant-numeric: tabular-nums }
 .figs .s { color: var(--muted); overflow-wrap: anywhere }
 .figs .s.none { color: var(--block) }
+.figs .s .vo { font-style: italic }
 .ev .found { color: var(--accent) }
 .ev .unq { font-size: 12px; color: var(--over) }
 .verdicts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
@@ -222,21 +223,36 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
       if (f.start < at) continue;
       el.append(p.text.slice(at, f.start));
       el.append(h("span", {class: "fig" + (f.sources.length ? "" : " none"),
-        title: f.sources.length ? "From " + f.sources.join("; ") : "Matches nothing the paragraph cites", text: p.text.slice(f.start, f.end)}));
+        title: f.sources.length ? "From " + f.sources.map(s => valueOnly(f, s) ? s + " (same value only)" : s).join("; ")
+          : "Matches nothing the paragraph cites", text: p.text.slice(f.start, f.end)}));
       at = f.end;
     }
     el.append(p.text.slice(at));
     return el;
   }
 
+  // A source that matches the figure in value only: its words differ from the figure's
+  // sentence while another source's agree (gates._value_only). Listed last, in italics.
+  function valueOnly(f, s) { return (f.value_only || []).includes(s); }
+
   function figureList(p) {
     const figs = (p.figures || []).filter(f => f.kind === "number" || f.sources.length);
     if (!figs.length) return null;
     const missing = figs.filter(f => !f.sources.length).length;
+    const vo = figs.filter(f => (f.value_only || []).length).length;
+    const sources = f => {
+      if (!f.sources.length) return h("span", {class: "s none", text: "matches nothing cited"});
+      const el = h("span", {class: "s"});
+      f.sources.forEach((s, i) => {
+        if (i) el.append(" · ");
+        el.append(valueOnly(f, s) ? h("span", {class: "vo", title: "Same value, but its words differ from this sentence's", text: s + " (same value only)"}) : s);
+      });
+      return el;
+    };
     return h("details", {class: "figs"},
-      h("summary", {text: `Where the figures come from: ${figs.length - missing} of ${figs.length} traced to the evidence`}),
-      h("ul", {}, figs.map(f => h("li", {}, h("span", {class: "t", text: f.text}),
-        h("span", {class: "s" + (f.sources.length ? "" : " none"), text: f.sources.length ? f.sources.join(" · ") : "matches nothing cited"})))));
+      h("summary", {text: `Where the figures come from: ${figs.length - missing} of ${figs.length} traced to the evidence` +
+        (vo ? `; ${vo} also match a source in value only` : "")}),
+      h("ul", {}, figs.map(f => h("li", {}, h("span", {class: "t", text: f.text}), sources(f)))));
   }
 
   function paragraph(m, p) {

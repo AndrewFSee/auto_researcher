@@ -61,7 +61,8 @@ def figures(state: dict, claims: dict[str, Claim]) -> list[list[dict]]:
     for p in DraftMemo.model_validate(state["drafts"][-1]).paragraphs:
         traced = [("number", t) for t in gates.trace_numbers(p, req, claims, m_by_id, c_by_id, doc_ints)]
         traced += [("date", t) for t in gates.trace_dates(p, req, claims, m_by_id, c_by_id, docs)]
-        out.append(sorted(({"kind": k, "text": t.text, "start": t.start, "end": t.end, "sources": list(t.sources)}
+        out.append(sorted(({"kind": k, "text": t.text, "start": t.start, "end": t.end, "sources": list(t.sources),
+                            "value_only": list(t.value_only)}
                            for k, t in traced), key=lambda f: (f["start"], f["kind"] == "number")))
     return out
 

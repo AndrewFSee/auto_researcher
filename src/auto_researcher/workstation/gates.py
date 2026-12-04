@@ -290,9 +290,22 @@ def check_lookahead(as_of: date, training_cutoff: date | None) -> list[Flag]:
 
 _NUM = re.compile(
     r"(?<![\w.\-/–—])(-?)(\$?)(?>(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?)(?:\s*\)(?=\s*%))?"
-    r"(?:\s*(%|percent\b|x\b|×|tn\b|trillion\b|t\b|bn\b|billion\b|b\b|million\b|mn\b|m\b|thousand\b|k\b))?(?![\w\-/.–—]\w)",
+    r"(?:\s*(bps\b|bp\b|basis[\s-]+points?\b|percentage[\s-]+points?\b|pp\b|ppts?\b|points?\b|pts?\b"
+    r"|%|percent\b|x\b|×|tn\b|trillion\b|t\b|bn\b|billion\b|b\b|million\b|mn\b|m\b|thousand\b|k\b))?(?![\w\-/.–—]\w)",
     re.I,
 )
+# A change in a percentage, in points ("2.3 points", "2.3pp") or basis points ("144bps").
+_POINTS = {"bps": 1e-4, "pts": 1e-2}
+
+
+_BPS = re.compile(r"bps?|basis[\s-]+points?", re.I)
+_PTS = re.compile(r"percentage[\s-]+points?|pp|ppts?|points?|pts?", re.I)
+
+
+def _suffix(suffix: str) -> str:
+    """The suffix in one spelling: "bp", "basis points" -> "bps"; "pp", "percentage
+    points", "points", "pts" -> "pts"; others lower-cased."""
+    return "bps" if _BPS.fullmatch(suffix) else "pts" if _PTS.fullmatch(suffix) else suffix.lower()
 # Written dates ("June 27, 2026", "Sept 30", "Aug. 31st"): their day numbers are not data.
 _DATE = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?"
@@ -326,12 +339,12 @@ def number_spans(text: str) -> list[tuple[Number, int, int]]:
         sign, dollar, whole, frac, suffix = m.group(1), m.group(2), m.group(3), m.group(4) or "", m.group(5) or ""
         if suffix == "X":
             continue
-        suffix = suffix.lower()
+        suffix = _suffix(suffix)
         n = float(whole.replace(",", "") + ("." + frac if frac else ""))
         if not suffix and not frac and "," not in whole and (n < 10 or 1900 <= n <= 2100):
             continue
         half = 0.5 * 10 ** -len(frac)
-        scale = 0.01 if suffix in ("%", "percent") else _SCALE.get(suffix, 1.0)
+        scale = 0.01 if suffix in ("%", "percent") else _POINTS.get(suffix) or _SCALE.get(suffix, 1.0)
         s, e = m.start(), m.end()
         while e > s and text[e - 1].isspace():
             e -= 1
@@ -353,13 +366,18 @@ def source_numbers(text: str) -> list[Number]:
     """Numbers in a quote or other source text: ``numbers_in`` plus amounts spelled out
     with a unit ("thirty percent", "three times"), which filings write and memos do not.
     Bare number words ("two segments") stay counts."""
-    out = numbers_in(text)
+    return [n for n, _, _ in source_spans(text)]
+
+
+def source_spans(text: str) -> list[tuple[Number, int, int]]:
+    """``source_numbers`` with each number's start and end in ``text``."""
+    out = number_spans(text)
     for m in _SPELLED_NUM.finditer(text):
         n = _WORD_NUMS[m.group(1).lower()] + (_WORD_NUMS[m.group(2).lower()] if m.group(2) else 0)
         unit = m.group(3).lower()
         suffix = {"percent": "percent", "times": "x"}.get(unit, unit)
         scale = 0.01 if unit == "percent" else _SCALE.get(unit, 1.0)
-        out.append(Number(m.group(0), n * scale, 0.5 * scale, suffix, raw=float(n), raw_tol=0.5))
+        out.append((Number(m.group(0), n * scale, 0.5 * scale, suffix, raw=float(n), raw_tol=0.5), m.start(), m.end()))
     return out
 
 
@@ -370,18 +388,22 @@ def _kind(num: Number) -> str:
         return "%"
     if num.suffix in ("x", "×"):
         return "x"
+    if num.suffix in _POINTS:
+        return "pt"
     return "$" if "$" in num.text or num.suffix in _SCALE else ""
 
 
 def _same_kind(a: Number, b: Number) -> bool:
     """"1.7%" is not "$1.7 billion", nor "3.0x" "$3.0 billion"; a number that does not say
-    what it measures may be either."""
-    ka, kb = _kind(a), _kind(b)
+    what it measures may be either. Points are percentages ("FX added 2%" is "2 points"),
+    but not multiples: "15.7 points" is not a 15.7x multiple."""
+    ka, kb = ({"pt": "%"}.get(k, k) for k in (_kind(a), _kind(b)))
     return not ka or not kb or ka == kb
 
 
 # The units a cited value may have for a figure of each kind ("" may stand for any).
-_KIND_UNITS: dict[str, tuple[str, ...]] = {"%": ("pct", "ratio"), "x": ("x", "ratio"), "$": ("usd", "count")}
+_KIND_UNITS: dict[str, tuple[str, ...]] = {"%": ("pct", "ratio"), "x": ("x", "ratio"), "$": ("usd", "count"),
+                                           "pt": ("pct", "ratio")}
 
 
 def _candidates(value: float, unit: Unit | None, points: bool = True) -> list[float]:
@@ -429,6 +451,13 @@ def _matches(num: Number, values: list[tuple[float, Unit | None]], sourced: list
             continue
         if not num.suffix:
             cands = _candidates(v, unit, points)
+        elif kind == "pt":
+            # A fraction (0.0144 for 144bps), or as written: a value kept in basis points
+            # with no unit (the Baa spread, 144) or a calculation's change in points (3.7).
+            if unit is None or (unit == "pct" and points):
+                if abs(abs(num.raw) - abs(v)) <= num.raw_tol + 1e-12:
+                    return True
+            cands = [v] if unit in ("pct", "ratio") else []
         elif num.suffix in ("x", "×"):
             cands = [v] if unit in ("x", None, "ratio") else []
         else:
@@ -447,6 +476,9 @@ class Traced:
     start: int
     end: int
     sources: tuple[str, ...]   # empty: the figure matches nothing the paragraph cites
+    # Sources that match in value only: their name or quote shares no word with the
+    # figure's sentence ("$1.5B of acquisitions" and dividends of $1.5B). Listed last.
+    value_only: tuple[str, ...] = ()
 
 
 def doc_integers(documents: dict[str, Document] | None) -> set[int]:
@@ -492,7 +524,17 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
             elif "[" in used and used.split("[", 1)[0] in claims:
                 cid = used.split("[", 1)[0]
                 texts += [(f"{cid} quote (input to {calc.id})", e.quote) for e in claims[cid].evidence]
-    sourced = [(label, source_numbers(s)) for label, s in texts]
+    spans = [(label, s, source_spans(s)) for label, s in texts]
+    sourced = [(label, [n for n, _, _ in sp]) for label, _, sp in spans]
+    # What a value is about, to tell a figure's source from an equal value: its item's
+    # name (and, for a calculation's input, the calculation's).
+    named: dict[str, set[str]] = {}
+    for label, *_ in values:
+        item = label.split(" ", 1)[0]
+        names = [m_by_id[item].name if item in m_by_id else c_by_id[item].name if item in c_by_id else ""]
+        if "(input to " in label:
+            names.append(m_by_id[label.rsplit(" ", 1)[1].rstrip(")")].name)
+        named[label] = _words(" ".join(names).replace("_", " "))
     # Windows in a cited item's name or definition ("21-trading-day") are not data.
     cited_items: list[Metric | ContextItem] = [*(m_by_id[x] for x in p.metric_ids if x in m_by_id),
                                                *(c_by_id[x] for x in p.context_ids if x in c_by_id)]
@@ -511,8 +553,31 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
             found.append("a window in a cited item's name")
         if _matches(num, [], integers=doc_ints):
             found.append("an integer in the retrieved filings")
-        out.append(Traced(num.text, s, e, tuple(dict.fromkeys(found))))
+        found = list(dict.fromkeys(found))
+        weak = _value_only(num, _words(_sentence(p.text, s, e)), found, named, spans)
+        out.append(Traced(num.text, s, e, tuple([x for x in found if x not in weak] + weak), tuple(weak)))
     return out
+
+
+def _value_only(num: Number, near: set[str], found: list[str], named: dict[str, set[str]],
+                spans: list[tuple[str, str, list[tuple[Number, int, int]]]]) -> list[str]:
+    """The sources of a figure that match it in value only, while another source also
+    shares words with the figure's sentence: MO's "$3.0 billion credit facility" traced to
+    a quote on the facility and to one on $3.0 billion of settlement payments. A quote is
+    read around the matched number. A source with no words to compare (a table row with
+    no label) is not judged, nor is a figure whose sources all lack shared words (a price
+    is "At $117.87", which names nothing)."""
+    words: dict[str, set[str]] = {x: named[x] for x in found if x in named}
+    for label, text, sp in spans:
+        if label in found:
+            words.setdefault(label, set()).update(
+                w for n, a, b in sp if _matches(num, [], [n]) for w in _words(text[max(0, a - 80):b + 40]))
+    shared = [x for x in found if words.get(x, set()) & near]
+    if not shared:
+        return []
+    # An item shared as a calculation's input ("m32 (input to c9)") is shared as itself.
+    items = {x.split(" (input to ", 1)[0] for x in shared}
+    return [x for x in found if x in words and words[x] and x not in shared and x.split(" (input to ", 1)[0] not in items]
 
 
 _MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}

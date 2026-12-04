@@ -604,6 +604,83 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - Two figures lose every source and would now fail the number gate: PLD's "$2M"
      (it matched "$2.1 billion") and META's "16%" (it matched "$15.85 billion" by its
      digits; the run itself had the tax-rate sentence as a code quote).
+
+   **Fourth fresh set** (run 2026-12-03, awaiting blind marks). This is the first set
+   under the rules above. It covers ten companies as of 2026-10-15: AMZN, DHR, MDLZ,
+   CRM, AMD, MDT, TMO, MMM, SPGI and MO (`pilots/2026-10-15_10_fresh4.json`).
+   - The first batch included MRK, CVX, NKE and DE. Each ran with 7-12 metrics
+     empty, against 0-4 in earlier sets: mostly EBITDA, EV/EBITDA and coverage. The
+     screen had counted metric names, not values. DHR, MDLZ, MDT and SPGI replaced
+     them (0-2 empty each). All 14 runs pass the gate, and $6.33 was spent in all
+     ($4.64 for the ten).
+   - The false filing flag is gone: no memo says the latest report's text is
+     missing. Ten metrics have no value across the ten memos.
+   - The page is built with `--blind`, to be marked without `memo.md` open, so it
+     compares with fresh set 2.
+
+   Marked 2026-12-04, **blind**. Nine models (three each of Opus, Sonnet and Haiku)
+   marked from the page only, and the majority verdict counts:
+   - 14 of 117 paragraphs are not right (9 over, 5 wrong): 12%. Fresh set 2 had 9%
+     once its sourced objections were dropped. None of this set's 14 objects to a
+     figure that is in the evidence.
+   - All five "wrong" marks hold up on checking:
+     - DHR p11 says the model switched on "late in 2020"; the source says late
+       March 2020.
+     - MDLZ p1 ranks AMEA above North America against its own figures.
+     - MMM p3 calls $631M "pre-tax"; it is at operating-income level, and pre-tax
+       is $441M.
+     - TMO p6 lists Q1 2026 items as coming "before" H1 2026.
+     - MMM p11 treats the TTM as spanning 2024 events. The reviewers split 4-4 on
+       this one.
+   - The verifier's hidden flags cover 32 paragraphs, and 8 of them are not right.
+     It catches 8 of the 14, against 2 of 10 in fresh set 2, but 24 of its flags
+     land on paragraphs marked right.
+   - *Quotes found by code:* none sits under the wrong claim (four did in set 3).
+     Some are cut mid-row or carry no row label.
+   - *Claim warnings:* none appeared in any memo.
+   - *Figure lists:* helpful, but some sources match by value alone. Examples:
+     - CRM's $1.5B of acquisitions traces to dividends.
+     - TMO's TTM free cash flow of $7.3B traces to FY2024's 7,324.
+     - MO's $3.0B credit facility traces to $3.0B of settlement payments.
+     - MDT's "15.7 points" traces to a 15.74x multiple, because "points" has no
+       kind of its own.
+   - "144bps", with the unit attached, is not read as a figure, so it is neither
+     traced nor checked by the gate.
+
+   Fixes (2026-12-04):
+   - *Points are a kind of their own.* "2.3 points", "2.3pp", "1.5 percentage points",
+     "230 basis points" and "144bps" are read with their unit, so the number gate
+     checks them too. A points figure may come from a percentage or a points source
+     ("FX added 1.5%" is "1.5 points"), or as written from a value kept in basis
+     points (the Baa spread, 144) or a calculation's change in points. It may not
+     come from a multiple: MDT's "15.7 points" now traces only to m28.
+   - *Same value only.* All of a figure's sources are items its paragraph cites, so
+     "not cited" could not label them. Instead, a source is labelled "same value
+     only" and listed last when its words share nothing with the figure's sentence
+     while another source's words do. MO's "$3.0 billion" facility is the example:
+     b7's settlement payments are labelled, and f18's facility is not.
+     - For a quote, the words read are those around the matched number.
+     - A source with no words (a table row with no label) is not judged.
+     - A figure whose sources all lack shared words is not judged either ("At
+       $117.87" names no metric).
+     - The label only informs the reader; the gate ignores it.
+
+   Replayed on the six marked sets (60 memos, 7,496 figures):
+   - 177 figures get a "same value only" source. In a random 20, 18 labels were
+     right; the 2 wrong were table rows labelled in other words (CSCO f17, MMM b7).
+   - Of the 18 trace complaints in fresh set 4, it labels 8 (one of them through
+     the points kind). It cannot see a different period or segment where the words
+     agree (SPGI b8, TMO's FY2024 free cash flow, CRM's TTM metrics).
+     - It labels MMM p1's 2.3% the wrong way round: the table row is the source, and
+       m2 is not.
+     - A first version that judged every source by its whole quote or name was
+       wrong on most of a sample of 30, mostly on unlabelled table rows and on
+       prices, and was dropped.
+   - Points: 253 figures are now read with their unit. None loses every source.
+     Four lose a coincidental source: COST's 10% and $10M were matched to "10 basis
+     points", and TMO's $0.3B to "0.3 pt".
+   - Three figures that were never read before now have no source and would stop the
+     gate in a new run: KO p3 and PEP p2 "2 points" (FX), and TXN's "100bp".
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
