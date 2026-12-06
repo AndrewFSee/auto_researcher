@@ -611,6 +611,22 @@ def test_points_and_basis_points_are_figures_of_their_own_kind():
     assert sources("Returns lagged by 15.7 points; P/E is 15.7x.") == {"15.7 points": (), "15.7x": ("m9",)}
 
 
+def test_a_table_rows_small_integers_are_sources_but_prose_counts_are_not():
+    from auto_researcher.workstation.gates import source_numbers, trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    # ECL's bridge: the memo's "4 points" and "5%" are cells the parser used to skip.
+    assert [n.text for n in source_numbers("Volume 1 % 1 % Pricing 4 3 Organic sales change 5 4")] == [
+        "1 %", "1 %", "4", "3", "5", "4"]
+    assert [n.text for n in source_numbers("We have two segments; see Item 7 of Part 2.")] == []
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    quote = "Loss contingency — 8 Impairment of goodwill — 6 Other items 1 2 Total change 20 % 30 %"
+    claims = {"f9": _claim("G&A rose.", quote, doc=MDA.model_copy(update={"text": quote}), cid="f9")}
+    p = Paragraph(section="s", text="G&A growth of 30% includes 8 points from loss contingencies and 6 points "
+                                    "from an impairment.", claim_ids=["f9"])
+    assert {t.text: t.sources for t in trace_numbers(p, req, claims, {}, {})} == {
+        "30%": ("f9 quote",), "8 points": ("f9 quote",), "6 points": ("f9 quote",)}
+
+
 def test_a_source_that_matches_in_value_only_is_labelled_and_listed_last():
     from auto_researcher.workstation.gates import trace_numbers
     from auto_researcher.workstation.schemas import Paragraph

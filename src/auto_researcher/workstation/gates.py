@@ -369,9 +369,19 @@ def source_numbers(text: str) -> list[Number]:
     return [n for n, _, _ in source_spans(text)]
 
 
+_SMALL = re.compile(r"(?<![\w.,\-/$])[1-9](?![\w.,/\-]|\s*%)")
+_TOKEN = re.compile(r"(?<![\w.])\d[\d,.]*")
+
+
 def source_spans(text: str) -> list[tuple[Number, int, int]]:
-    """``source_numbers`` with each number's start and end in ``text``."""
+    """``source_numbers`` with each number's start and end in ``text``. A table row's small
+    integers count too ("Pricing 4 3", "Loss contingency — 8"): a memo writes them "4
+    points" or "8%". In prose they stay counts ("two segments", "Item 7")."""
     out = number_spans(text)
+    for m in _SMALL.finditer(text):
+        if len(_TOKEN.findall(_sentence(text, m.start(), m.end()))) >= 4:
+            n = float(m.group(0))
+            out.append((Number(m.group(0), n, 0.5, "", raw=n, raw_tol=0.5, plain=True), m.start(), m.end()))
     for m in _SPELLED_NUM.finditer(text):
         n = _WORD_NUMS[m.group(1).lower()] + (_WORD_NUMS[m.group(2).lower()] if m.group(2) else 0)
         unit = m.group(3).lower()

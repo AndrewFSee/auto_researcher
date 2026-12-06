@@ -681,6 +681,28 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      points", and TMO's $0.3B to "0.3 pt".
    - Three figures that were never read before now have no source and would stop the
      gate in a new run: KO p3 and PEP p2 "2 points" (FX), and TXN's "100bp".
+
+   **Fifth fresh set** (run 2026-12-05, awaiting blind marks). It covers ten companies
+   as of 2026-10-15: AVGO, ADBE, KMB, REGN, ELV, BKNG, NSC, ITW, ECL and ORLY
+   (`pilots/2026-10-15_10_fresh5.json`). They were screened on metric values, so each
+   has at most 2 empty metrics.
+   - The set cost $4.32, all ten pass, and four needed one repair.
+   - Two of the repairs were false blocks from the points rule. ADBE p4's "8 points" and
+     "6 points" are in the quote "Loss contingency — 8 Impairment of goodwill — 6".
+     ECL p3's "4 points" and "5%" are in "Pricing 4 3 Organic sales change 5 4". The
+     parser skips integers under 10, so these cells were never read. The memo's figure
+     used to be skipped the same way, and nothing was compared. The repairs cut correct
+     sentences.
+   - Fix: a small integer counts as a source when it sits in a table row (a line with
+     four or more numbers). In prose it stays a count ("Item 7").
+     - Replayed on the 60 marked memos, the fix only adds sources.
+     - Two figures that matched nothing now trace: PEP's "2 points" of FX, and PLD's
+       "$2M", a real cell of the promote-revenue row. The set 3 note above called that
+       match a coincidence; it was not.
+     - Sixteen figures that already traced gained a source, most of them points from
+       bridge tables.
+     - With the fix, ADBE p4 and ECL p3 would have passed. The other blocks in this set
+       are real.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
