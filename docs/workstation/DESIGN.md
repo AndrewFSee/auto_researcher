@@ -682,7 +682,7 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - Three figures that were never read before now have no source and would stop the
      gate in a new run: KO p3 and PEP p2 "2 points" (FX), and TXN's "100bp".
 
-   **Fifth fresh set** (run 2026-12-05, awaiting blind marks). It covers ten companies
+   **Fifth fresh set** (run 2026-12-05, marked 2026-12-06 but not blind). It covers ten companies
    as of 2026-10-15: AVGO, ADBE, KMB, REGN, ELV, BKNG, NSC, ITW, ECL and ORLY
    (`pilots/2026-10-15_10_fresh5.json`). They were screened on metric values, so each
    has at most 2 empty metrics.
@@ -703,6 +703,18 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        bridge tables.
      - With the fix, ADBE p4 and ECL p3 would have passed. The other blocks in this set
        are real.
+   - Marks (nine models, majority vote): 21 of 114 not right (20 over, 1 wrong: ITW p9
+     says the P/E rise "mainly" reflects lower net income, which fell about 5% while
+     market value rose about 7%). The marks are not blind, so they are not comparable
+     with set 4's 12%. The page was the blind version, but many notes begin "Beyond the
+     flagged …" and quote the verifier's flags, and 15 of its 16 flagged paragraphs got
+     all nine votes. ADBE p4 and ECL p3, shortened by the false repairs, were marked right.
+   - Nine of the ten memos said credit is "cheap and easy to get", and reviewers in sets 4
+     and 5 called "easy" an overreach: a narrow spread shows price, not whether a given
+     company can borrow. The words were ours, in the spread-percentile definition and the
+     drafting prompt (added after the pilot so memos would not read a low percentile as
+     tight credit). Both now say borrowing is cheap relative to history and that the
+     spread does not show whether a given company can borrow.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

@@ -73,10 +73,11 @@ READINGS: dict[str, str] = {
                               "which can lag the memo's date by weeks."),
     "credit_stress_probability": ("The probability that credit is in a stress regime now, not a forecast; it "
                                   "switched on late in March 2020."),
-    "baa_spread_bps": "Higher means costlier corporate credit; lower means cheaper and easier credit.",
+    "baa_spread_bps": "Higher means costlier corporate credit; lower means cheaper corporate credit.",
     "baa_spread_percentile": ("Share of days since 1990 with a spread at or below today's. A low percentile means "
-                              "spreads are narrow: credit is cheap and easy to get (loose, not tight, credit "
-                              "conditions). Narrow spreads leave more room to widen than to narrow, but the level "
+                              "spreads are narrow: corporate borrowing is cheap relative to history (loose, not "
+                              "tight, credit pricing). It does not show whether a given company can borrow, or on "
+                              "what terms. Narrow spreads leave more room to widen than to narrow, but the level "
                               "is not a forecast."),
     "credit_spread_forecast_5d_bps": "Positive means the spread is forecast to widen over the next 5 trading days.",
     "implied_vol_30d": "Annualized, in volatility points.",
