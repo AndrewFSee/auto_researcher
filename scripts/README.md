@@ -5,6 +5,14 @@ you can install the package with `pip install -e .`. On Windows, set
 `PYTHONUTF8=1` if you redirect a script's output to a file; some scripts print
 characters the default code page cannot encode.
 
+## Research workstation
+
+| Script | Purpose |
+| --- | --- |
+| `workstation.py` | A cited, gated memo on one company as of a date, for human review (`docs/workstation/DESIGN.md`): `memo TICKER --as-of DATE` (add `--dry-run` to see what the tools return without calling Claude), `runs` lists runs and decisions, `decide RUN_ID ACTION` records yours; `batch TICKERS...` runs several through the Message Batches API. Memos aim at about 12 paragraphs (`--paragraphs`), and a draft that fails its checks has only the named paragraphs repaired (`--no-repair` redrafts it whole); then the verifier reads each paragraph against what it cites and its findings are flagged as advisory (`--no-verify` skips it; `--verify-repair` first sends its faults to one repair). Reads sentiq's EDGAR lake, TickerLake and market-compass's published data, all read-only |
+| `workstation_review.py` | Builds the review page for a pilot (`data/workstation/review/<pilot>.html`) from its saved runs: each memo with its quotes, numbers and calculations, where each figure and date in a paragraph comes from, and a verdict per paragraph and per memo; the published page stores the marks in its database (collection `reviews`); `--blind` leaves the verifier's advisory flags off the page, so the marks test it; `--title` names the page |
+| `workstation_verify.py` | Runs the verifier (Sonnet 5.5, batch) on a pilot's saved memos: a verdict per analysis paragraph against only what it cites, saved to `data/workstation/verify/<run>.json`; with `--marks`, its agreement with a reviewer's marks from the review page |
+
 ## Analyst pipeline
 
 | Script | Purpose |

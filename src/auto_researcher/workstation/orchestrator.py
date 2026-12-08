@@ -1,0 +1,246 @@
+"""The workflow: plan, gather, gate the claims, draft, gate the memo, package.
+
+The orchestrator routes, drafts and asks for one redraft when the memo fails its
+checks. It cannot clear a flag: the redraft is checked again from scratch, and the
+first draft's flags stay in the audit log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable
+
+from . import gates
+from .calc import run_calculations
+from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst
+from .llm import LLM
+from .packet import ReviewPacket, build_packet
+from .repair import REPAIR_TASK, apply_repair, repairable
+from .verify import VERIFY_TASK, Verification, Verifier, to_flags
+from .schemas import SCHEMA_VERSION, Claim, Document, DraftMemo, Flag, MemoRepair, Plan, Request
+from .state import WorkflowState
+from .tools.base import ContextTool, FilingTool, MetricTool
+
+PLAN_TASK = (
+    "Turn the request into a plan: memo sections (short ids s1, s2, ...), the questions each must answer "
+    "from the company's 10-K and 10-Qs, the metrics to compute and the context items to read. Choose "
+    "metrics and context only from the catalogues given, by their exact names; pick what the request "
+    "needs, not everything."
+)
+DRAFT_TASK = (
+    "Write the memo from the claims, metrics and context given, and nothing else. Every paragraph lists "
+    "the ids it rests on. Every number in the prose must be a cited metric or context value, a number in a "
+    "cited claim's quotes, or a calculation: never compute a number yourself. For any derived figure (a sum, "
+    "difference, ratio, share, yield or growth rate) add a calculation with a formula over metric ids, "
+    "context ids and quoted numbers (claim f6's quoted 21,155 is f6[\"21,155\"]; a table in millions needs "
+    "* 1e6), and cite its id (c1, c2, ...) in metric_ids. Use every "
+    "bear-case claim or list it in omitted_claims with a reason. When a paragraph uses a forecast, say "
+    "what its track record is. Say plainly what is missing, in paragraphs of kind 'limitations', which cite "
+    "nothing and state no figures; every other paragraph is 'analysis'. "
+    "Read each metric and context item by its definition: a low spread percentile, for example, means corporate "
+    "borrowing is cheap relative to history, not tight; it does not show whether a given company can borrow. "
+    "A forecast or score whose track record shows no skill at the memo's horizon may be reported with that "
+    "caveat, but no conclusion about the horizon may rest on it, in a paragraph's "
+    "opening sentence or anywhere else. State as fact only what a quote, metric or context item shows: mark "
+    "your own inferences as inferences, and do not name events, terms or causes that no quote mentions. A "
+    "claim that something changed (a re-rating, multiple expansion, slowing margins, 'already priced in') "
+    "needs values for both dates, such as the _1y_ago metrics; a price return alone does not show it. Draw a "
+    "change, ratio, share or conclusion only from figures for the same window (the same quarter, half-year, "
+    "nine months, fiscal year or TTM, ending on the same date or a whole year apart), and give every input of "
+    "a calculation the same window. Naming the periods is not enough: a nine-month tax rate beside TTM "
+    "margins, or a Q2 gain over six-month revenue, shows nothing about how the two relate. When the evidence "
+    "has the figures only for different windows (year-end debt and June cash), report each with its period "
+    "and say they are not comparable, rather than drawing an inference from them. A 10-Q table usually gives "
+    "the quarter and the year to date side by side: take the column for the window you mean. Each quote "
+    "shows the form and filing date of its "
+    "document: use the latest period the evidence covers. Work out which way a distortion moves a ratio from "
+    "its formula: a one-off gain raises earnings, so it lowers P/E. input_flags lists problems found before "
+    "drafting: the limitations paragraphs must cover each one. If feedback is given, fix exactly those "
+    "problems."
+)
+# Problems found before drafting that the memo must disclose (the pilot's limitations
+# paragraphs left out a missing-filing-text flag the drafter was never shown).
+INPUT_FLAGS = ("missing_input", "stale_input", "llm_lookahead")
+
+
+def prompt_version(draft_task: str = DRAFT_TASK) -> str:
+    return hashlib.sha256("\n".join([PLAN_TASK, draft_task, REPAIR_TASK, FILING_TASK, BEAR_TASK, VERIFY_TASK]).encode()).hexdigest()[:8]
+
+
+def _input_flags(flags: tuple[Flag, ...], metric_names: dict[str, str]) -> list[str]:
+    """The pre-draft flags the memo must disclose, one line each, except that metrics with
+    no value (one flag per metric) are listed together."""
+    def no_value(f: Flag) -> bool:
+        return f.code == "missing_input" and f.ref in metric_names and f.message.endswith("has no value")
+
+    empty = [metric_names[f.ref] for f in flags if no_value(f) and f.ref]
+    out = [f"{f.code} ({f.ref}): {f.message}" for f in flags if f.code in INPUT_FLAGS and not no_value(f)]
+    if empty:
+        out.append(f"missing_input (metrics): no value for {', '.join(empty)}")
+    return out
+
+
+def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> list[dict]:
+    """Claims as the drafter sees them: each quote with its document's form and filing date."""
+    out = []
+    for c in claims.values():
+        d = c.model_dump(mode="json")
+        for e in d["evidence"]:
+            doc = documents.get(e["doc_id"])
+            if doc is not None:
+                e["form"], e["filed"] = doc.form, doc.filed.isoformat()
+        out.append(d)
+    return out
+
+
+class Workstation:
+    def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
+                 max_redrafts: int = 1, paragraphs: int | None = None, repair: bool = True,
+                 verify: bool = False, verify_repair: bool = False) -> None:
+        # A failed draft is repaired (only the paragraphs its checks name) or, with
+        # repair=False, redrafted whole; max_redrafts bounds either.
+        self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
+        # verify: after the gates pass, the verifier's findings become advisory flags for the
+        # reviewer. verify_repair: its faults also go to one repair first. Off by default: on
+        # the fresh set it caught 2 of the reviewer's 10 problems and its one repair there made
+        # a paragraph wrong (docs/workstation/DESIGN.md).
+        self.verify, self.verify_repair = verify, verify_repair
+        # A length target for the memo (the draft is most of a memo's cost); None: no target.
+        self.draft_task = DRAFT_TASK + (f" Keep the memo to about {paragraphs} paragraphs in all, including the "
+                                        "limitations paragraphs: cover what matters most and drop the rest."
+                                        if paragraphs else "")
+        self.filings, self.metrics_tool, self.context_tool = filings, metrics, context
+        self.versions = {"schema": SCHEMA_VERSION, "prompts": prompt_version(self.draft_task),"model": llm.model,
+                         "filings": filings.version, "metrics": metrics.version, "context": context.version}
+
+    def run(self, request: Request) -> tuple[ReviewPacket, WorkflowState]:
+        state = WorkflowState(request, self.versions)
+        state.log("orchestrator", "request_received", request=request.model_dump(mode="json"))
+        state.add_flags("gate", gates.check_lookahead(request.as_of, self.llm.training_cutoff))
+
+        # Offer only the context items that exist for this stock and date (vol covers 41
+        # names, augury 28; snapshots exist only near today).
+        offered = self.context_tool.available()
+        present = {c.name for c in self.context_tool.context(request.ticker, list(offered), request.as_of)}
+        plan = self.llm.complete_json(role="orchestrator_plan", task=PLAN_TASK, schema=Plan,
+                                      inputs={"request": request.model_dump(mode="json"),
+                                              "metric_catalogue": self.metrics_tool.available(),
+                                              "context_catalogue": {k: v for k, v in offered.items() if k in present}})
+        state.write("orchestrator", "plan", plan)
+
+        FilingAnalyst(self.llm, self.filings).run(state)
+        BearCaseAnalyst(self.llm, self.filings).run(state)
+        DataAnalyst(self.metrics_tool).run(state)
+        ContextAnalyst(self.context_tool).run(state)
+
+        state.add_flags("gate", gates.check_documents(list(state.documents.values()), stage="documents"))
+        notes, bear = state.need_notes("research_notes"), state.need_notes("bear_notes")
+        kept_f, dropped_f, fl_f = gates.gate_claims(notes, state.documents, request.as_of, "claims")
+        kept_b, dropped_b, fl_b = gates.gate_claims(bear, state.documents, request.as_of, "claims")
+        state.add_flags("gate", fl_f + fl_b)
+        # Figures a claim states but does not quote get the filing's sentence as a quote.
+        kept_f, added_f, fq_f = gates.quote_claim_figures(kept_f, state.documents, "claims")
+        kept_b, added_b, fq_b = gates.quote_claim_figures(kept_b, state.documents, "claims")
+        state.write("gate", "claim_quotes", {**added_f, **added_b})
+        state.add_flags("gate", fq_f + fq_b)
+        state.add_flags("gate", gates.check_inputs(state.metrics, state.context, request.as_of))
+        state.add_flags("gate", gates.check_coverage(plan, state.retrieval, state.metrics, state.context))
+        state.add_flags("gate", gates.check_text_vs_numbers(list(state.documents.values()), state.metrics))
+        claims = {c.id: c for c in kept_f + kept_b}
+        dropped = {**dropped_f, **dropped_b}
+
+        evidence = {"request": request.model_dump(mode="json"), "plan": plan.model_dump(mode="json"),
+                    "claims": _claim_inputs(claims, state.documents),
+                    "metrics": [m.model_dump(mode="json") for m in state.metrics],
+                    "context": [c.model_dump(mode="json") for c in state.context],
+                    "gaps": [*notes.gaps, *bear.gaps],
+                    "input_flags": _input_flags(state.flags, {m.id: m.name for m in state.metrics})}
+
+        def check(memo: DraftMemo, stage: str) -> list[Flag]:
+            calcs, errors = run_calculations(memo.calculations, state.metrics, state.context, claims, request.as_of)
+            state.write("calculator", "calculations", calcs)
+            flags = [Flag(code="calculation_error", ref=cid, stage=stage,
+                          message=f"calculation {cid} failed: {err}") for cid, err in errors.items()]
+            return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
+                                            stage=stage, documents=state.documents)
+
+        def repair(memo: DraftMemo, problems: list[str], allowed: set[str], draft: int) -> DraftMemo:
+            fix = self.llm.complete_json(
+                role="orchestrator_repair", task=REPAIR_TASK + DRAFT_TASK, schema=MemoRepair,
+                inputs={**evidence, "memo": [{"ref": f"p{i}", **p.model_dump(mode="json")}
+                                             for i, p in enumerate(memo.paragraphs, 1)],
+                        "calculations": [c.model_dump(mode="json") for c in memo.calculations],
+                        "omitted_claims": [o.model_dump(mode="json") for o in memo.omitted_claims],
+                        "problems": problems})
+            fixed, refused = apply_repair(memo, fix, allowed)
+            state.log("orchestrator", "draft_repaired", draft=draft, fixed=[f.ref for f in fix.fixes],
+                      dropped=fix.drop, added=len(fix.added), refused=refused)
+            return fixed
+
+        memo = self.llm.complete_json(role="orchestrator_draft", task=self.draft_task, schema=DraftMemo,
+                                      inputs={**evidence, "feedback": []})
+        state.write("orchestrator", "draft_memo", memo)
+        memo_flags = check(memo, "memo_draft_1")
+        for attempt in range(2, self.max_redrafts + 2):
+            if not any(f.blocking for f in memo_flags):
+                break
+            state.log("gate", "draft_failed", draft=attempt - 1,
+                      flags=[f.model_dump(mode="json") for f in memo_flags])
+            feedback = [f"{f.code} ({f.ref}): {f.message}" for f in memo_flags if f.blocking]
+            if self.repair:
+                memo = repair(memo, feedback, repairable(memo_flags), attempt)
+            else:
+                memo = self.llm.complete_json(role="orchestrator_draft", task=self.draft_task, schema=DraftMemo,
+                                              inputs={**evidence, "feedback": feedback})
+            state.write("orchestrator", "draft_memo", memo)
+            memo_flags = check(memo, f"memo_draft_{attempt}")
+
+        if self.verify and not any(f.blocking for f in memo_flags):
+            memo, memo_flags = self._verify(state, memo, memo_flags, claims, check, repair)
+        state.add_flags("gate", memo_flags)
+        calls = getattr(self.llm, "calls", None)
+        if calls and isinstance(calls[0], dict) and "usage" in calls[0]:
+            state.log("orchestrator", "llm_usage", calls=calls, cost=round(sum(c["cost"] or 0 for c in calls), 4))
+        state.log("orchestrator", "packet_built", drafts=len(state.drafts))
+        return build_packet(state, claims, dropped), state
+
+    def _verify(self, state: WorkflowState, memo: DraftMemo, memo_flags: list[Flag], claims: dict[str, Claim],
+                check: Callable[[DraftMemo, str], list[Flag]],
+                repair: Callable[[DraftMemo, list[str], set[str], int], DraftMemo]) -> tuple[DraftMemo, list[Flag]]:
+        """Verify a memo that passed the gates. With verify_repair, repair the paragraphs the
+        verifier faults, once; keep the repair only if it still passes the gates; re-verify
+        what changed. Returns the memo and its flags, the verifier's findings as advisory flags."""
+        def verify(m: DraftMemo, only: set[str] | None = None) -> Verification:
+            v = Verifier(self.llm).run(m, claims, [*state.metrics, *state.calculations], state.context,
+                                       state.documents, state.request.as_of.isoformat(), only)
+            state.write("verifier", "verification", v)
+            return v
+
+        first = verify(memo)
+        faulted = {p.ref: p for p in first.paragraphs if p.verdict != "right"}
+        if not faulted:
+            return memo, memo_flags
+        if not self.verify_repair:
+            return memo, memo_flags + to_flags(first)
+        problems = [f"{f.code} ({f.ref}): {f.message}" for f in to_flags(first)]
+        fixed = repair(memo, problems, set(faulted), len(state.drafts) + 1)
+        fixed_flags = check(fixed, "memo_verified")
+        if any(f.blocking for f in fixed_flags):
+            # The verifier cannot make a memo fail its gates: keep the version that passed.
+            state.log("orchestrator", "verifier_repair_reverted",
+                      flags=[f.model_dump(mode="json") for f in fixed_flags if f.blocking])
+            check(memo, "memo_verified")   # its calculations again
+            return memo, memo_flags + to_flags(first)
+        state.write("orchestrator", "draft_memo", fixed)
+        # Paragraphs the repair left as they were keep their findings, under their new refs.
+        before = {f"p{i}": p for i, p in enumerate(memo.paragraphs, 1)}
+        moved, changed = {}, set()
+        for i, p in enumerate(fixed.paragraphs, 1):
+            old = next((r for r, q in before.items() if q == p and r not in moved), None)
+            if old is None:
+                changed.add(f"p{i}")
+            else:
+                moved[old] = f"p{i}"
+        second = verify(fixed, changed) if changed else Verification(paragraphs=[])
+        kept = [c.model_copy(update={"ref": moved[r]}) for r, c in faulted.items() if r in moved]
+        return fixed, fixed_flags + to_flags(Verification(paragraphs=[*kept, *second.paragraphs]))

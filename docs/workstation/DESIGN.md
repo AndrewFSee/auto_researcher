@@ -1,0 +1,778 @@
+# Research workstation: design
+
+Status: Phase 2 (real read-only tools and the Claude client), not yet run live. Written 2026-11-21.
+
+The workstation answers a request like *"Prepare a memo on ACME as of 2026-11-20:
+earnings quality, leverage, downside risks"* with a **review packet**: a memo whose
+every material sentence links to a verified quote from a filing or to a number a
+tool computed, plus the flags a reviewer must clear before using it. It drafts and
+assembles research; it never trades or recommends a position size.
+
+It follows the governed-workstation pattern in *Large Language Models in Finance*
+(Noguer i Alonso), sections 5.1.3-5.1.5, 5.3.5, 5.4.11-5.4.13, 5.7, 7.1.4 and 7.4.4,
+and adds things the book does not have: an as-of date on every run, tools that
+state their own measured skill, and memos that can be scored later.
+
+## Principles
+
+1. **The model proposes; code disposes.** LLM output is a proposal. Deterministic
+   gates (schema, quote matching, number reconciliation, as-of, staleness) decide
+   whether it enters the memo. A failed check rejects or escalates; it never
+   "repairs" the claim. No path bypasses the gates.
+2. **Point in time.** Every run has an `as_of` date. Agents see only what was
+   public by then (filings by filing date, prices to the close of `as_of`, published
+   companion data by its own date). Code enforces this, not the prompt: filing
+   searches span years, so later filings are dropped before an agent sees them (and
+   the drop is logged); a metric or context tool asked for `as_of` that returns later
+   data is broken, so that raises a blocking flag. Each tool also declares how old
+   its data may be (`max_age_days`: monthly macro data, daily prices).
+3. **Structured before prose.** Specialists return typed objects (claims, evidence,
+   metrics, flags). The prose memo is written last, from those objects, and each
+   paragraph lists the claim ids it rests on.
+4. **Numbers come from code.** A metric is computed by a tool from data, with a
+   snapshot id. The LLM may choose which metrics to show; any number in the memo
+   must be a cited metric or context value, a number in a cited claim's verified
+   quotes, or a calculation. A derived figure (a sum, ratio, share, yield) is a
+   calculation the draft declares as a formula over metric ids, context ids and
+   quoted numbers (`(f10["132.4"] - f10["91.3"]) * 1e9`); code evaluates it
+   (`calc.py`, a whitelist of arithmetic parsed with `ast`) and it is cited like a
+   metric, with its formula shown to the reviewer. A claim's own wording is the
+   model's and never counts as a source.
+5. **Tools carry their track record.** A tool whose output is a forecast or a signal
+   declares its measured skill (from this repo's research log or the companion
+   project's own walk-forward results). The memo must state it when it leans on one;
+   it cannot present a signal tested as null here as an edge.
+6. **Tool output is data, never instructions.** Retrieved text goes in the user turn,
+   clearly delimited. Instruction-like text inside a filing raises a flag.
+7. **The orchestrator has no override authority.** It can ask a specialist to redo
+   work. It cannot clear a flag, drop a disagreement or invent missing evidence.
+8. **Everything is recorded.** Each run writes its state, every tool call, the
+   documents and snapshots used (with hashes) and a version vector: model, prompt,
+   tool, schema and corpus versions.
+
+## Roles
+
+| Role | What it does | LLM? | Writes |
+|---|---|---|---|
+| Orchestrator | Parses the request into a plan (sections, questions, data needs); routes; asks for reruns; writes the memo from typed outputs | Claude Opus 5.5 | `plan`, `draft_memo` |
+| Filing analyst | Retrieves passages from the company's 10-K/10-Q/8-K filings as of the date; returns claims, each with verbatim quotes | Claude Sonnet 5.5 (local Qwen3-8B fine-tune for numerical questions) | `research_notes` |
+| Bear-case analyst | Looks for disconfirming evidence on its own (risk factors, auditor and accounting changes, going-concern language, litigation, customer concentration, covenant terms) | Claude Sonnet 5.5 | `bear_notes` |
+| Data analyst | Computes point-in-time fundamentals, valuation, price and risk metrics | No (code) | `metrics` |
+| Context analyst | Reads the market backdrop and per-stock companion outputs (below) with their track records | No (code); LLM only to phrase | `context` |
+| Evidence gate | Deterministic checks on every claim and on the memo | No | `flags` |
+| Human reviewer | Approves, requests a revision, or rejects; the decision is logged | You | `decision` |
+
+The bear-case analyst is a separate researcher with its own retrieval, not a critic
+re-reading the draft: per section 5.4.12 a critic is worth having only where it has
+independent evidence. Verification is the evidence gate's job.
+
+## Tools
+
+Read-only. Each takes `as_of` and returns data plus a snapshot id.
+
+**From this repo (measured):**
+
+| Tool | Source | Measured |
+|---|---|---|
+| `filings.list` / `filings.search` | sentiq's EDGAR lake (2018+) and `data/customers/early_10k` (2009-2017); sections via sentiq's locator; `llm/retrieval.py` BM25 + re-ranker | right table found 69%; answers right 77.6% end to end |
+| `filings.ask_number` | FinQA fine-tune (local) | 95.3% within 1% given the right page |
+| `fundamentals.asof` | `data/sec_fundamentals.py` (first-reported XBRL, usable after filing) | causality-tested |
+| `prices.history` | TickerLake OHLCV (survivorship-free) or yfinance; not sentiq's Tradier files, which are a rolling window | - |
+| `moat.tags` | `llm/moat.py` | 85% agreement with blind review; **has lookahead** for past dates |
+| `customers.links` | `data/customers/` links 2009-2026 | 85% correct on a blind check |
+| `research_log.findings` | `docs/results/` | the verdict of every study, e.g. earnings drift not tradeable after 2001 |
+
+**From the companion projects, read from market-compass's published data
+(`market-compass/data/<module>/`, with `manifest.json` timestamps):**
+
+| Tool | Project | Gives | Note |
+|---|---|---|---|
+| `macro.regime` | macro-regime-nowcaster | recession probability, five macro factors; walk-forward history since 1967 | point-in-time history exists |
+| `credit.stress` | credit-spread-analyzer | stress-regime probability, spreads, 5-day forecast; history since 1992 | |
+| `vol.surface` | stochastic-vol-surface | ATM vol by tenor, skew, term structure and their percentiles; 41 underlyings | latest snapshot only on the hub |
+| `augury.distribution` | augury | 1-63 day return bands, VaR/ES, P(up) with track record; 28 tickers | |
+| `style.scores` | TickerLake | value and growth scores, ratios; S&P 500 | latest snapshot |
+| `buybacks.status` | TickerLake | repurchases, authorization, blackout window | latest snapshot |
+| `revisions.names` | TickerLake | 30/90-day EPS-estimate revisions | history starts when collection began |
+| `tail_risk.scenarios` | tail-risk-scenario-engine | VaR/CVaR and stress scenarios for a portfolio | later: "what if this name is added" |
+
+Hub tools that hold only today's snapshot can serve runs dated today only; for an
+earlier `as_of` they return nothing rather than today's values. Later candidates:
+haruspex event probabilities (macro event risk for the horizon), proteus-finance
+break detection on the stock's returns.
+
+## Workflow
+
+1. **Plan.** The orchestrator turns the request into a `Plan`: sections, questions
+   for each, metrics needed, and which context tools apply.
+2. **Gather** (in parallel, each specialist gets only its slice of state): filing
+   analyst, bear-case analyst, data analyst, context analyst.
+3. **Gate the claims.** Every quote is matched against the stored filing text;
+   unmatched quotes drop the claim, and the drop is logged.
+4. **Draft.** The orchestrator writes the memo from the surviving claims, metrics and
+   context. Each paragraph lists its claim and metric ids.
+5. **Gate the memo.** Each paragraph's claims exist and passed; every number in the
+   prose matches a cited metric; nothing is dated after `as_of`; stale inputs are
+   named; bear-case claims are not dropped (each is either in the memo or listed as
+   omitted with a reason); claims leaning on a tool state its track record.
+6. **Packet.** Memo, claims with evidence, metrics, context, flags, audit log, version
+   vector, and the allowed actions. Blocking flags disable "approve".
+7. **Review.** You approve, request a revision (with notes, which become a rerun) or
+   reject. The decision is stored with the run.
+
+## Flags
+
+| Code | Blocking | Raised when |
+|---|---|---|
+| `quote_not_found` | no (claim dropped) | a quote is not in the cited document |
+| `uncited_claim` | yes | a memo paragraph cites nothing, or cites a claim that failed verification or an input that was never fetched |
+| `number_mismatch` | yes | a number in the prose matches no cited metric |
+| `after_as_of` | yes | evidence or data is dated after `as_of` |
+| `stale_input` | no | data older than its freshness limit |
+| `missing_input` | no | a planned input could not be fetched, or metrics use a filing newer than any filing text retrieved (price-based metrics, dated at the last close, do not count) |
+| `bear_case_dropped` | yes | a bear-case claim neither appears nor is listed as omitted |
+| `skill_not_stated` | yes | a paragraph uses a forecast or signal that has no measured track record (the packet prints the record next to every paragraph that cites one) |
+| `possible_injection` | yes | retrieved text contains instruction-like content |
+| `llm_lookahead` | no | `as_of` is before the model's training cutoff (the model may know what happened) |
+| `calculation_error` | yes | a declared calculation does not evaluate (unknown id, a quoted number not in the claim, a form not allowed) |
+| `unsupported_statement` | no | the verifier finds a statement its cited evidence does not support (advisory) |
+| `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it on this claim; the packet and review page show it under the claim only in a paragraph that uses the figure and cites nothing else that holds it) |
+
+## Storage
+
+`data/workstation/runs/<run_id>/`: `state.json` (the full workflow state, including the
+packet), `audit.jsonl` (one line per event and tool call), and `decision.json` once
+reviewed. Runs are written once; a revision is a new run that names its parent.
+
+## Evaluation
+
+* **Fixture suite (Phase 1, pytest):** normal request; stale market data; missing
+  filing; injection inside a filing; a quote the model made up; a number in the prose
+  that matches no metric (and the one redraft that fixes it); a dropped bear-case
+  claim; data dated after `as_of`; a forecast with no track record; the lookahead
+  flag; write permissions. Each
+  case states the expected flags and whether review is required. Every model, prompt,
+  tool or schema change reruns it.
+* **Hand check (Phase 3):** about ten companies, reviewed by you with the moat
+  tagger's protocol: correctness of each claim, usefulness, what is missing.
+* **Point-in-time scoring (Phase 4):** memos as of past dates, scored on what
+  happened next (earnings, drawdowns, the flagged risks). For an `as_of` before the
+  model's training cutoff, Claude may already know what happened next, so those memos
+  are flagged `llm_lookahead`; a fair test needs anonymized text or the local model,
+  as for the moat tags.
+
+## Phases
+
+1. **Mocked prototype** (this commit): schemas, state with write permissions, gates,
+   fixture tools, a scripted LLM, the orchestrator, the review packet, run storage
+   and the fixture suite. No network, no API calls.
+2. **Real read-only tools:** filings (`tools/filings.py`: sentiq's lake, 2018+, latest
+   10-K and the 10-Qs after it, BM25 over located sections), fundamentals and prices
+   (`tools/market.py`: TickerLake company facts through `sec_fundamentals`' point-in-time
+   table, TickerLake OHLCV; 31 metrics), hub context (`tools/hub.py`: 18 items from
+   market-compass, histories as of the date, snapshots only near today, track records
+   from published scores or the project README with its source), the Claude client
+   (`claude.py`: Opus 5.5 plans and drafts, Sonnet 5.5 reads filings; streamed, strict
+   JSON schemas, cost per call) and `scripts/workstation.py`. Still to come: the research
+   log as a tool, filings before 2018, 8-K earnings releases.
+3. **Pilot:** ten memos, your blind review, and a review page in the Streamlit app.
+   Batch mode (`batch.py`, `scripts/workstation.py batch`): each company's workflow runs
+   in its own thread; whenever all of them wait on Claude, their calls go out as one
+   Message Batch (half price). Replies are cached by request hash and batches in flight
+   are recorded, so an interrupted pilot reruns at no extra cost. First pilot, as of
+   2026-10-15 (the filing store's last date), 10 companies: $4.69, five batch rounds of
+   about two minutes. Its blocking flags were mostly the number check's own false alarms
+   (written dates, metric windows, model codes, trillions, figures from tables stated in
+   millions, "what is missing" paragraphs); those are fixed, and memo paragraphs now have
+   a kind (`analysis` or `limitations`; a limitations paragraph cites nothing and states
+   no figures). What the check still catches in first drafts is real: figures the model
+   computed itself, and figures cited without the claim or metric that holds them.
+
+   **Your review of the ten final memos** (the review page, 2026-11-23): of 181
+   analysis paragraphs, 166 right, 15 overstated, none wrong; 3 memos useful as they
+   stand, 7 needing edits, none not useful. A note on a "right" mark means a borderline
+   right that could have been "overstated": 55 of them. No arithmetic error survived the
+   calculator. What remains is reasoning beyond the evidence:
+   * "benign backdrop" headlines resting on the macro and credit models the same
+     paragraph says have no 12-month skill, and a 2nd-percentile Baa spread read as
+     "tight credit" (nine of ten memos);
+   * "re-rating" or "already priced in" from a 12-month return, with no past multiple;
+   * figures from different dates or periods compared as if they were the same date
+     (year-end debt with June cash, a half-year item in a quarter's bridge);
+   * statements no quote supports (named probes, "no minimum commitment");
+   * a few reversed directions (a one-off gain said to inflate P/E);
+   * the volatility premium compared with 63-day realized vol, though it uses 21-day;
+   * a missing-filing-text flag left out of the "what is missing" paragraphs.
+
+   Two of these were gaps in what the drafter was given: it saw each metric and
+   context item only by its short name, and never saw the flags raised before drafting.
+   Fixes, none of which change the plan's or the analysts' inputs (so their cached
+   replies still serve a rerun):
+   * every metric and context item carries a `definition`: the catalogue line plus how
+     to read it (`READINGS` in `tools/hub.py` and `tools/market.py`), such as which
+     direction of the spread percentile means easy credit, the premium's 21-day window,
+     and the fact that the nowcast is not a forecast;
+   * when the plan asks for a margin or a valuation multiple, the data analyst also
+     gets its value from a year earlier (`<name>_1y_ago`, computed only from data
+     public then);
+   * each quote reaches the drafter with its document's form and filing date;
+   * `input_flags`: the pre-draft flags, which the "what is missing" paragraphs must
+     cover (metrics with no value are listed together);
+   * drafting rules: read values by their definitions; a model with no skill at the
+     horizon cannot carry a conclusion about it; mark inferences as inferences; a change
+     needs both values; say so when combining dates or periods; work out the direction
+     of a distortion from the formula.
+
+   The rerun with these fixes (10 memos, $4.57 spent, drafts only) turned up two more
+   problems. First, TickerLake's closes are split-adjusted back in time while filed share
+   counts are not. Year-ago market caps, and so NFLX's year-ago P/E, came out 10 times too
+   small, and its share-count change came out at +880%; both memos were given the latter.
+   Share counts are now put on the closes' split basis (`TickerLakeMetrics.on_price_basis`).
+   Second, one JPM redraft spent its 32k output tokens, most of them on thinking, and was
+   cut off; drafts now get 64k (`DRAFT_MAX_TOKENS`).
+
+   **Verifier** (`verify.py`, `scripts/workstation_verify.py`). A Sonnet 5.5 call reads
+   each analysis paragraph against only what it cites: the verified quotes (never a
+   claim's wording), values with their definitions and dates, and calculations with
+   their inputs. It returns a verdict per paragraph (right, over or wrong) and the
+   sentences at fault. Measured on the ten memos you reviewed, at $0.61 for all ten,
+   it flagged:
+   * 13 of your 15 overstated paragraphs;
+   * 24 of 55 borderline ones (right with a note);
+   * 22 of 111 clean ones, mostly strict "no cited quote says this" findings.
+
+   Its four "wrong" verdicts are paragraphs you marked right whose notes name the same
+   error (a reversed P/E direction, and "tight credit" three times). It is advisory: it
+   raises `unsupported_statement` flags, which do not block, and it is not yet a step of
+   the workflow.
+
+   **Draft A/B**, judged by the verifier. Plans and filing reads are shared, from cache.
+   Costs are per memo at batch prices, including the cached calls.
+
+   | | words | cost | blocked | paragraphs flagged | issues per memo |
+   |---|---|---|---|---|---|
+   | Original (Opus) | 2,208 | $0.38 | 0 | 33% | 7.2 |
+   | Opus, review fixes | 2,408 | $0.48 | 1 | 17% | 3.4 |
+   | Opus, review fixes, about 12 paragraphs | 2,044 | $0.48 | 0 | 12% | 1.6 |
+   | Sonnet, medium, about 12 paragraphs | 1,035 | $0.21 | 5 | 27% | 3.7 |
+
+   With the length target, Opus writes fewer but longer paragraphs, so it costs no less.
+   The cost lever is the redraft. Memos passing on the first draft cost about $0.20; the
+   five that were redrafted cost about $0.47 each. Every redraft was triggered by one to
+   three figures, or in one case by a calculation that used another calculation's result,
+   which the calculator did not allow.
+
+   **Repair instead of redraft** (`repair.py`, now the default). A failed draft goes back
+   with its problems. The model returns only the paragraphs they name, rewritten, and any
+   calculations, omissions or added paragraphs the problems need. Code splices these in,
+   refuses changes to paragraphs no problem names, and checks the repaired memo again from
+   scratch. Calculations may now use other calculations (`c8 = c7 / m3`). The drafter is
+   not told; it already did so unprompted.
+
+   The run below used the same cached first drafts as the 12-paragraph run, so it differs
+   only in how failures were fixed. NEE's draft now passes with no fix, because its chained
+   calculation evaluates. The other four failures were repaired at about $0.075 each,
+   against about $0.27 for a redraft. All ten memos pass.
+
+   | 12 paragraphs | cost per memo | paragraphs flagged | issues per memo |
+   |---|---|---|---|
+   | redraft | $0.48 | 12% | 1.6 |
+   | repair | $0.38 | 15% | 1.9 |
+
+   The small difference in flags is in paragraphs a redraft rewrites but a repair keeps:
+   NEE is 4 of 12 unrepaired against 2 of 12 redrafted. The first draft is now most of
+   the cost, about $0.21 a memo.
+
+   **The verifier as a workflow step** (`Workstation(verify=True)`, on by default in
+   `scripts/workstation.py`; `--no-verify` skips it; the repair in steps 2 to 4 is now
+   off by default, see below):
+   1. Once a memo passes the gates, the verifier reads it.
+   2. The paragraphs it faults go to the same repair, once.
+   3. The repaired memo is checked against the gates again. If any gate now blocks, the
+      memo that passed is kept, so the verifier cannot make a memo fail its gates.
+   4. Only the paragraphs that changed are verified again.
+   5. What remains becomes advisory `unsupported_statement` flags on the packet.
+
+   On the 2026-10-15 pilot, from the same cached drafts: the verifier faulted 17 of 116
+   analysis paragraphs, and after one repair 4 remain. No repair was reverted, and all
+   ten memos pass. The step costs about $0.12 a memo (verify, repair, re-verify), so a memo
+   costs about $0.50 at batch prices.
+
+   The verifier grades the paragraphs it had repaired, so "4 remain" is not an
+   independent measure. A reviewer's marks on these memos are the test.
+
+   A caveat: the verifier reads the same definitions the fixed drafter now gets, so part
+   of the drop may be the two agreeing rather than the memo being better. Sonnet's five
+   blocked memos are real number-gate catches: figures that appear only in a claim's
+   wording or in an uncited claim's quote, and a ratio it computed itself.
+
+   **The reviewer's marks on the verified memos** (2026-11-25, a blind page built with
+   `scripts/workstation_review.py --blind`, which hides the verifier's flags):
+
+   | | First pilot (original) | Verified run |
+   |---|---|---|
+   | Analysis paragraphs | 181 | 116 |
+   | Marked over (or unsure) | 15 (8%) | 4 (3%): 3 over, 1 unsure |
+   | Over or borderline (a "right" with a note) | 70 (39%) | 16 (14%) |
+   | Over or borderline, per memo | 7.0 | 1.6 |
+   | Memos rated useful / need edits | 3 / 7 | 9 / 1 |
+
+   - This measures every change since the first pilot together: the definitions and
+     drafting rules, the split fix, 12 paragraphs, repair and the verifier step. The
+     drafts before the verifier step were not marked, so its own share is unknown.
+   - 4 of the 16 notes concern evidence the review page did not show: each value's
+     definition (the VRP's 21-day realized window) and period (market cap's share-count
+     date). The memos had these right.
+   - The verifier did not agree with the reviewer on what is left. Its 4 remaining
+     flags are none of the reviewer's 16. One is a false alarm: the quotes hold the
+     JNJ figures it called unsupported. HD p12's tariff point is cited in other
+     paragraphs. The other two are strict but defensible: CAT's buyback attribution,
+     and NEE's rate-agreement framing. It missed all 3 paragraphs the reviewer marked
+     over. All three are headlines stated more strongly than the paragraph's own
+     figures (CAT p8, HD p5, JNJ p7).
+   - The most common real issue left is mixed periods inside one paragraph: a 9-month
+     tax rate against TTM margins, Q2 items against H1 totals, and a Q2 gain over
+     six-month revenue in a calculation (AAPL p4/p8, XOM p4/p10, JPM p3).
+   - The verifier's flags stay advisory.
+
+   **A headline rule for the verifier** (2026-11-25). The verifier's task now says a
+   paragraph's opening sentence is checked on its own against the paragraph's figures.
+   Three versions were run on both marked sets (`scripts/workstation_verify.py --label`;
+   about $1.24 a run at batch prices). The cells show how many of each mark the
+   verifier flagged:
+
+   | Version | First pilot: over / borderline / clean | Verified run: over / borderline / clean |
+   |---|---|---|
+   | Old prompt | 13/15, 24/55, 22/111 (20%) | 0/3, 0/12, 4/100 (in the workflow) |
+   | Broad: also "a judgment or ranking stated as fact" | 15/15, 36/55, 42/111 (38%) | 3/3, 1/12, 18/100 |
+   | Narrow (kept): "figures do not bear it out or cut against it", or "a cause shown only in part"; "a ranking or judgment the figures are consistent with is not a problem" | 14/15, 27/55, 31/111 (28%) | 1/3, 2/12, 9/100 |
+
+   - The broad version flagged ordinary rankings such as "Talc is the largest
+     unquantified risk". The narrow version still misses JNJ p7 and HD p5.
+   - The rule was written after seeing the verified run's three misses, so that column
+     is in-sample. Each version was run once, and run-to-run variation is unmeasured.
+   - With 3 overs in the verified run, a difference of 1 or 2 paragraphs is within
+     noise.
+   - What holds across all three versions: on the first pilot they catch nearly every
+     paragraph marked over, while also flagging a fifth to two-fifths of the clean
+     ones.
+
+   **A fresh set, out of sample** (2026-11-25; marked 2026-11-28).
+   - Ten companies no fix was tuned on: PGR, NVDA, PLD, AEP, KO, ORCL, UNH, UNP, GM and
+     T, as of 2026-10-15 (`pilots/2026-10-15_10_fresh.json`).
+   - V, DUK and VZ were swapped out for missing valuation, dividend and FCF inputs.
+   - $5.25 at batch prices. All 10 pass. Five first drafts needed a paragraph repair.
+   - The reviewer marked borderline paragraphs as over this time, so the comparable
+     figure is "over or borderline":
+
+   | | First pilot | Verified run | Fresh set |
+   |---|---|---|---|
+   | Over, wrong or borderline | 70/181 (39%) | 16/116 (14%) | 10/117 (9%) |
+   | Memos useful / need edits | 3 / 7 | 9 / 1 | 5 / 5 |
+
+   - The 10 are 9 over and 1 wrong. They fall into: periods mixed without saying so
+     (4); an inference stated as fact (3); wording the paragraph's numbers do not
+     support, such as "most" for a third (4); selective emphasis (2); and one
+     misclassification. Some paragraphs have more than one.
+   - The verifier, out of sample: its first pass flagged 2 of the 10 (AEP p4, PLD p5),
+     against 13 of 15 in the first pilot. Of its 3 remaining flags, 1 is the reviewer's.
+     The reviewer marked 24 of the 26 paragraphs it had repaired as right.
+   - The verifier's repair caused the one "wrong". It correctly flagged AEP p4's "a
+     quarter apart" (the windows end nine months apart). The repair added "a wider gap
+     than year-on-year", which is backwards, and the re-check passed it.
+   - Two of the mixed periods came from code, not the drafter (fixed below).
+
+   **Fix: ratios from one period; year-ago margins for the same window.** In
+   `tools/market.py`, each input of a ratio or sum used to be taken at its own latest
+   period:
+   - full-year stock comp was divided by TTM revenue (6 of 20 companies);
+   - AEP's EBITDA added TTM operating income to March 2026 to FY2025 D&A;
+   - cash was netted against debt from another balance sheet (CAT, GM, ORCL).
+
+   `_1y_ago` margins were computed from the data public a year before the as-of date.
+   When the current TTM ends a quarter early (PLD, AEP and NEE end at March 2026), the
+   two windows ended nine months apart.
+
+   Now `matched()` takes all of a ratio's inputs from the latest period they share. A
+   margin's year-ago value is for the window one year before the current one, as first
+   reported. Multiples' year-ago values are unchanged: each is the multiple as it stood
+   a year earlier, dated by its own price and fundamentals.
+
+   Corrected, the AEP and PLD memos' margin comparisons reverse:
+   - AEP's operating margin rose from 21.9% to 24.0% (the memo said it eased from
+     24.8%);
+   - PLD's fell from 54.6% to 52.4% (the memo compared 52.1% with 52.4%).
+
+   The saved runs are unchanged. New runs pick up the fix.
+
+   **The verifier's repair is off by default** (2026-11-28). The verifier still reads
+   each memo that passes the gates, and its findings are advisory `unsupported_statement`
+   flags for the reviewer, but the memo is no longer repaired from them
+   (`Workstation(verify_repair=False)`; `--verify-repair` restores steps 2 to 4 above).
+   - Out of sample, the verifier caught 2 of the reviewer's 10 problem paragraphs.
+   - Its one repair there turned a correct objection into a wrong paragraph (AEP p4),
+     and its own re-check passed it.
+   - On the fresh set the step cost $0.15 a memo: $0.05 for the first pass, $0.085 for
+     the repair and $0.014 for the re-check. A memo now costs about $0.43 at batch
+     prices rather than $0.53.
+
+   **A code check for mixed periods: tried and dropped** (2026-11-28). Mixed periods
+   were the most common problem left in the reviewer's notes. The idea was a gate that
+   traces each number in a paragraph to its source, gives the source a window (a
+   metric's TTM end; for a quote, the nearest "three/six/nine months", "first half" or
+   "fiscal year" phrase, a 10-K defaulting to its fiscal year), and flags figures from
+   different windows that the text does not name.
+
+   It was replayed on the three marked sets (414 paragraphs, no API calls) against 13
+   paragraphs whose notes say periods were mixed, a list fixed before the run:
+
+   | Rule | Of the 13 | Other problem paragraphs | Clean paragraphs flagged |
+   |---|---|---|---|
+   | Different windows, not named in the text | 0 | 0 of 83 | 13 of 318 |
+   | A calculation's description names two windows | 4 | 1 of 83 | 11 of 318 |
+   | TTM metrics whose ends are not whole years apart | 2 (PLD, AEP) | 0 of 83 | 3 of 318 |
+   | The paragraph's text names two windows | 7 | 29 of 83 | 125 of 318 |
+
+   Why it fails:
+   - In most of the 13, the memo named both periods. PLD p4 says "TTM to March 2026 vs
+     the TTM to June 2025", AAPL p4 says "the first nine months" against TTM margins, and
+     JPM p3's calculation is titled "Q2 gains as share of six-month revenue". The fault
+     was the comparison or inference drawn across them.
+   - Naming two windows is ordinary: 125 of the 318 clean paragraphs do it.
+   - 10-Q quotes are table rows ("Effective tax rate 17.9 % 16.4 % 17.6 % 15.4 %"). The
+     column headers ("Three Months Ended, Nine Months Ended") are in the retrieved
+     passage but not in the quote, so a quoted number's window is mostly unknown.
+   - The TTM-ends rule caught only the two cases the metrics fix above now prevents.
+
+   **A drafting rule instead.** The draft task said "when you must combine different
+   ones (year-end debt with June cash, one quarter with a half-year), say so in the
+   sentence", and the drafter did. It now says to draw a change, ratio, share or
+   conclusion only from figures for the same window, with every calculation input in
+   that window. It also says naming the periods is not enough: figures for different
+   windows are reported each with its period and called not comparable, and in a 10-Q
+   table the drafter should take the column for the window it means. A second fresh set
+   tests it (below).
+
+   **Second fresh set, with the same-window rule** (marked 2026-11-29). Ten more
+   companies, none seen before: GOOGL, TXN, PEP, MCD, SBUX, HON, LMT, ABBV, UPS and
+   CMCSA, as of 2026-10-15. They cost $4.65 at batch prices, all pass, and the
+   verifier's findings were hidden. The reviewer marked 113 paragraphs (limitations
+   paragraphs are not marked):
+   - 95 were right, 15 over, 2 unsure and 1 wrong: 16% not right, against 9% on the
+     first fresh set.
+   - No note describes an inference drawn across windows, against 4, 4 and 5 in the
+     earlier sets. LMT p10 declined to compare EV/EBITDA with a year-ago value built on
+     fundamentals to 2024-12-31, as the rule asks.
+   - 14 paragraphs say figures are not comparable (5 of 136 on the first fresh set).
+     None of these was marked over-cautious.
+
+   Eight of the 18 marks object to figures that are in the evidence on the page:
+   - Four cite the model track records ("AUC 0.936", "switched on in Aug 1998"): CMCSA
+     p10, MCD p9, SBUX p11 and UPS p11. These come from the context item's
+     `track_record`. The same figures were marked right in 9 paragraphs of the earlier
+     sets.
+   - Four cite a metric's basis date: CMCSA p9 "June share count", LMT p10, PEP p12 and
+     TXN p12 "mid-July". These come from the metric's `period` ("price 2026-10-15,
+     fundamentals to 2026-07-15").
+
+   The reviewer checked the eight again and agreed (2026-11-29), so the rate is 10 of
+   113 (9%), level with the first fresh set but with no period mixing. The other ten
+   are inference or framing:
+   - ABBV p5: a caveat not carried through.
+   - GOOGL p7, p8 and p11.
+   - HON p2, p6 and p8.
+   - MCD p7: franchisees' rent to MCD presented as a lease obligation.
+   - SBUX p1: segment figures presented as company-wide.
+   - TXN p7, wrong in the cautious direction: it said the evidence lacks 2025 capex.
+     The analysts' claims f10 and f20 state $4.55B, and the 10-K passage has it, but no
+     quote does, so the drafter would not use it.
+
+   The verifier left 18 flags on 17 paragraphs. Two landed on marked problems (GOOGL
+   p7, HON p6), so it caught 2 of 10 again.
+
+   **Where each figure comes from, on the review page** (2026-11-29). The eight disputed
+   marks were evidence the page showed but the reviewer did not find. Each paragraph now
+   lists every figure and date it states with the item that holds it ("0.936: x1 track
+   record", "2024-12-31: m34 period"), and the figures are underlined in the text with
+   the same answer on hover. Numbers come from `gates.trace_numbers`, the number gate's
+   own matching (the gate flags any number it traces to nothing), so the page and
+   the gate cannot disagree. Dates come from `gates.trace_dates` and are for the reader
+   only. Over the four marked sets, every one of 4,861 numbers in a final paragraph
+   traces, and 519 of 565 dates do. Words such as "mid-July" are not traced.
+
+   **Figures a claim states but does not quote** (2026-11-29). Only quotes count as
+   evidence, so a figure in an analyst's claim that none of its quotes holds cannot be
+   used, even when the filing has it (TXN p7 above). `gates.quote_claim_figures` now
+   runs after the claim gate:
+   - For each figure a claim states that its quotes lack, it looks in the claim's cited
+     passages, then in other passages of the same filings.
+   - It adds the sentence (or the table row's neighbourhood) that holds the figure as a
+     quote. The quote is copied from the filing, so it verifies like any other, and the
+     claim's wording is unchanged.
+   - The passage must state the figure at least as precisely as the claim. A figure is
+     rounded from the filing's, or read from a unitless table number, only with three
+     significant digits.
+   - The passage must also share words with the claim's sentence that holds the
+     figure, so "$14.4B" of EBIT-adjusted is not a $14.4 billion credit facility. The
+     fewer the figure's significant digits, the more words: one for four digits or
+     more, two for three, three for fewer.
+   - A short figure ("3%", "$2.3bn") is taken only from prose. In a table its row is
+     easily the wrong one.
+   - Table passages are cut to 240 characters around the figure, because any number
+     in a quote counts as quoted.
+   - A figure found nowhere gets an advisory `unquoted_figure` flag on the claim.
+   - The added quotes are kept in the state (`claim_quotes`) and marked "found in the
+     filing by code" in the packet and on the page.
+
+   Replayed on the four marked sets (1,510 claims, no API calls), with the rules as
+   they now stand:
+   - 881 claims state a figure with a unit.
+   - 219 claims gain 272 quotes, TXN's 2025 capex among them.
+   - 295 claims are flagged, mostly the analyst's own arithmetic or rounding.
+   - Two samples the rules were not tuned on (40 and 30 figures) were all the right
+     passage.
+
+   The first rules (two words from a window around the figure, any passage) added 328
+   quotes. On hand checks, about 1 in 15 was the wrong passage:
+   - short percentages from the wrong table row (MCD 3%, PEP 3%, PGR 5%, HON 5%);
+   - the same short figure for another item (TXN's distributors at "<20%" read from
+     China's 20%);
+   - words borrowed from the claim's previous sentence (fresh set 3, CSCO p4 below).
+
+   A rule matching on words cannot see a period or segment mismatch. JPM's Q1 2026
+   charge-offs of $2.3bn shared four words with the prior year's $2.3 billion, so code
+   quotes stay labelled on the page for the reviewer.
+
+   New runs draft with the added quotes. The saved runs are unchanged.
+
+   **Third fresh set** (run 2026-11-30, awaiting marks). Ten more companies, as of
+   2026-10-15: META, CSCO, AMGN, ABT, RTX, TGT, PG, COST, DIS and LIN. IBM, PFE, GE,
+   the banks, COP and F were left out for missing metrics. They cost $4.35 at batch
+   prices, all pass, and 5 needed one gate repair. This is the first set drafted with
+   claim figures quoted, under the first rules above:
+   - 71 claims gained 89 quotes, and every one of those claims is cited in a memo.
+   - 51 figures in the final memos rest only on a quote the code found.
+   - Checked by hand, 50 of the 51 are right. CSCO p4's "operating income ... up 31%"
+     rests on "Diluted earnings per share increased 31%". The shared words came from
+     the claim's previous sentence, which led to the sentence window above.
+   - Under the current rules, 18 of the 51 would not be supported. Most of them are
+     right figures from table rows, and CSCO p4 is among them. The page shows the
+     quotes as the run made them.
+
+   Marked 2026-12-03, **not blind**. Nine model reviewers (three each of Opus, Sonnet
+   and Haiku) marked the page with `memo.md` open, which lists the verifier's flags. So
+   this set does not compare with the others:
+   - 30 of 116 paragraphs are not right (28 overstated, 2 wrong): 26%.
+   - The verifier flagged 19 paragraphs, and all 19 were marked not right. In fresh
+     set 2, marked blind, it flagged 17 and 2 were. The reviewers saw its flags, so
+     the agreement says little.
+   - The 11 not-right paragraphs the verifier missed (9%) match fresh set 2's rate.
+   - The reviewers were wrong about the page twice when checked. They said META's
+     "-10.0" traced to five context items (only x6) and that COST's "$297,247M" matched
+     nothing (it traces to f9). Their verdicts are a second opinion, not ground truth.
+
+   What the reviewers said about the page, and what changed:
+   - *Quotes found by code:* mostly right. Four sat under the wrong claim: CSCO's EPS
+     31%, META's headcount sentence under capex guidance, LIN's FY2025 segment table
+     under a currency claim, and PG's segment sentences without the segment's name.
+   - *Figure lists:* useful to find a source, but they flag nothing, and some traces
+     matched by value alone. Tracing (and the number gate, which shares it) now
+     requires a figure and its source to measure the same kind of thing: "1.7%" is no
+     longer traced to "$1.7 billion", nor "3.0x" to "$3.0 billion".
+     - A fetched percentage is not matched by a bare decimal, so a 0.24 value score is
+       not traced to 24.0% volatility. A calculation's percentage may be in points.
+     - A table cell matches as written ("0.4" for $0.4 billion). Scaled by a table's
+       unit, a figure must be precise to within 10% ("$0.8 billion" from 800; not
+       "$1 billion" from 1,409).
+     - "$0" is not traced.
+   - *Claim warnings:* mostly noise. A claim's own quotes are now read the way the
+     gate reads them ("$83" in a table in millions holds $83M, "(2.2)" holds -2.2%,
+     "8.7" holds 8.7%), and spelled amounts count ("thirty percent", "three times").
+     The warning now appears under a claim only when it explains a paragraph's figure
+     that nothing else cited holds. It is gone from the memo-level flags in `memo.md`.
+   - The "latest report's text is missing" flag was false in all ten memos. Price-based
+     metrics carry the last close as their public date, which the check took for a
+     filing. They no longer count.
+   - The memo-wide note on the page lost what was typed after the first save. An update
+     from the store swapped in a new marks object, and the open textarea kept writing
+     to the old one.
+
+   Replayed on the five marked sets (50 memos, 6,171 figures):
+   - Claims flagged fall from 363 to 255, and flagged figures from 598 to 349.
+   - The page would show 0 claim warnings on fresh set 3, against 69 before.
+   - 83 traced sources drop out. A sample of 45 were all coincidences.
+   - Two figures lose every source and would now fail the number gate: PLD's "$2M"
+     (it matched "$2.1 billion") and META's "16%" (it matched "$15.85 billion" by its
+     digits; the run itself had the tax-rate sentence as a code quote).
+
+   **Fourth fresh set** (run 2026-12-03, awaiting blind marks). This is the first set
+   under the rules above. It covers ten companies as of 2026-10-15: AMZN, DHR, MDLZ,
+   CRM, AMD, MDT, TMO, MMM, SPGI and MO (`pilots/2026-10-15_10_fresh4.json`).
+   - The first batch included MRK, CVX, NKE and DE. Each ran with 7-12 metrics
+     empty, against 0-4 in earlier sets: mostly EBITDA, EV/EBITDA and coverage. The
+     screen had counted metric names, not values. DHR, MDLZ, MDT and SPGI replaced
+     them (0-2 empty each). All 14 runs pass the gate, and $6.33 was spent in all
+     ($4.64 for the ten).
+   - The false filing flag is gone: no memo says the latest report's text is
+     missing. Ten metrics have no value across the ten memos.
+   - The page is built with `--blind`, to be marked without `memo.md` open, so it
+     compares with fresh set 2.
+
+   Marked 2026-12-04, **blind**. Nine models (three each of Opus, Sonnet and Haiku)
+   marked from the page only, and the majority verdict counts:
+   - 14 of 117 paragraphs are not right (9 over, 5 wrong): 12%. Fresh set 2 had 9%
+     once its sourced objections were dropped. None of this set's 14 objects to a
+     figure that is in the evidence.
+   - All five "wrong" marks hold up on checking:
+     - DHR p11 says the model switched on "late in 2020"; the source says late
+       March 2020.
+     - MDLZ p1 ranks AMEA above North America against its own figures.
+     - MMM p3 calls $631M "pre-tax"; it is at operating-income level, and pre-tax
+       is $441M.
+     - TMO p6 lists Q1 2026 items as coming "before" H1 2026.
+     - MMM p11 treats the TTM as spanning 2024 events. The reviewers split 4-4 on
+       this one.
+   - The verifier's hidden flags cover 32 paragraphs, and 8 of them are not right.
+     It catches 8 of the 14, against 2 of 10 in fresh set 2, but 24 of its flags
+     land on paragraphs marked right.
+   - *Quotes found by code:* none sits under the wrong claim (four did in set 3).
+     Some are cut mid-row or carry no row label.
+   - *Claim warnings:* none appeared in any memo.
+   - *Figure lists:* helpful, but some sources match by value alone. Examples:
+     - CRM's $1.5B of acquisitions traces to dividends.
+     - TMO's TTM free cash flow of $7.3B traces to FY2024's 7,324.
+     - MO's $3.0B credit facility traces to $3.0B of settlement payments.
+     - MDT's "15.7 points" traces to a 15.74x multiple, because "points" has no
+       kind of its own.
+   - "144bps", with the unit attached, is not read as a figure, so it is neither
+     traced nor checked by the gate.
+
+   Fixes (2026-12-04):
+   - *Points are a kind of their own.* "2.3 points", "2.3pp", "1.5 percentage points",
+     "230 basis points" and "144bps" are read with their unit, so the number gate
+     checks them too. A points figure may come from a percentage or a points source
+     ("FX added 1.5%" is "1.5 points"), or as written from a value kept in basis
+     points (the Baa spread, 144) or a calculation's change in points. It may not
+     come from a multiple: MDT's "15.7 points" now traces only to m28.
+   - *Same value only.* All of a figure's sources are items its paragraph cites, so
+     "not cited" could not label them. Instead, a source is labelled "same value
+     only" and listed last when its words share nothing with the figure's sentence
+     while another source's words do. MO's "$3.0 billion" facility is the example:
+     b7's settlement payments are labelled, and f18's facility is not.
+     - For a quote, the words read are those around the matched number.
+     - A source with no words (a table row with no label) is not judged.
+     - A figure whose sources all lack shared words is not judged either ("At
+       $117.87" names no metric).
+     - The label only informs the reader; the gate ignores it.
+
+   Replayed on the six marked sets (60 memos, 7,496 figures):
+   - 177 figures get a "same value only" source. In a random 20, 18 labels were
+     right; the 2 wrong were table rows labelled in other words (CSCO f17, MMM b7).
+   - Of the 18 trace complaints in fresh set 4, it labels 8 (one of them through
+     the points kind). It cannot see a different period or segment where the words
+     agree (SPGI b8, TMO's FY2024 free cash flow, CRM's TTM metrics).
+     - It labels MMM p1's 2.3% the wrong way round: the table row is the source, and
+       m2 is not.
+     - A first version that judged every source by its whole quote or name was
+       wrong on most of a sample of 30, mostly on unlabelled table rows and on
+       prices, and was dropped.
+   - Points: 253 figures are now read with their unit. None loses every source.
+     Four lose a coincidental source: COST's 10% and $10M were matched to "10 basis
+     points", and TMO's $0.3B to "0.3 pt".
+   - Three figures that were never read before now have no source and would stop the
+     gate in a new run: KO p3 and PEP p2 "2 points" (FX), and TXN's "100bp".
+
+   **Fifth fresh set** (run 2026-12-05, marked 2026-12-06 but not blind). It covers ten companies
+   as of 2026-10-15: AVGO, ADBE, KMB, REGN, ELV, BKNG, NSC, ITW, ECL and ORLY
+   (`pilots/2026-10-15_10_fresh5.json`). They were screened on metric values, so each
+   has at most 2 empty metrics.
+   - The set cost $4.32, all ten pass, and four needed one repair.
+   - Two of the repairs were false blocks from the points rule. ADBE p4's "8 points" and
+     "6 points" are in the quote "Loss contingency — 8 Impairment of goodwill — 6".
+     ECL p3's "4 points" and "5%" are in "Pricing 4 3 Organic sales change 5 4". The
+     parser skips integers under 10, so these cells were never read. The memo's figure
+     used to be skipped the same way, and nothing was compared. The repairs cut correct
+     sentences.
+   - Fix: a small integer counts as a source when it sits in a table row (a line with
+     four or more numbers). In prose it stays a count ("Item 7").
+     - Replayed on the 60 marked memos, the fix only adds sources.
+     - Two figures that matched nothing now trace: PEP's "2 points" of FX, and PLD's
+       "$2M", a real cell of the promote-revenue row. The set 3 note above called that
+       match a coincidence; it was not.
+     - Sixteen figures that already traced gained a source, most of them points from
+       bridge tables.
+     - With the fix, ADBE p4 and ECL p3 would have passed. The other blocks in this set
+       are real.
+   - Marks (nine models, majority vote): 21 of 114 not right (20 over, 1 wrong: ITW p9
+     says the P/E rise "mainly" reflects lower net income, which fell about 5% while
+     market value rose about 7%). The marks are not blind, so they are not comparable
+     with set 4's 12%. The page was the blind version, but many notes begin "Beyond the
+     flagged …" and quote the verifier's flags, and 15 of its 16 flagged paragraphs got
+     all nine votes. ADBE p4 and ECL p3, shortened by the false repairs, were marked right.
+   - Nine of the ten memos said credit is "cheap and easy to get", and reviewers in sets 4
+     and 5 called "easy" an overreach: a narrow spread shows price, not whether a given
+     company can borrow. The words were ours, in the spread-percentile definition and the
+     drafting prompt (added after the pilot so memos would not read a low percentile as
+     tight credit). Both now say borrowing is cheap relative to history and that the
+     spread does not show whether a given company can borrow.
+
+   **Sixth fresh set** (run 2026-12-06, marked blind 2026-12-08). Ten companies as of
+   2026-10-15: INTU, SYK, CL, CSX, LRCX, PH, MCK, LOW, CTAS and MSFT
+   (`pilots/2026-10-15_10_fresh6.json`), each with at most 2 empty metrics.
+   - The set cost $4.02, all ten pass, and five needed one repair, over ten blocked figures.
+   - Eight blocks were real: the figure is in the filings, but no quote the paragraph
+     cites holds it (INTU 73% and 14%, PH 8.3%, 0.65 and $7.75 billion twice, MCK 45%,
+     LOW 0.2%), or the paragraph left out the item (MCK's growth score). The repairs
+     added the citation and kept the sentence.
+   - Two were false blocks, both older than the recent tracing changes: CL's "$7 million"
+     is quoted as "by $7 in 2025" (an amount with no scale word), and PH's "$9M" is the
+     cell "(9)" in "Gain on sale of businesses (1) (9) (253)", a row of three numbers.
+     Small integers are read only in rows of four or more. The repairs replaced the
+     figures with "a modest amount" and "a small amount": vaguer, not wrong.
+   - No memo calls credit "easy" any more; all ten use the new wording.
+   - Marks (nine models, page only, majority vote): 10 of 117 not right (8.5%): 8 over,
+     2 wrong. The marks read as blind: 9 of the 21 paragraphs the verifier flagged got
+     no reviewer vote.
+     - Both wrongs are confirmed, both in LRCX. p11 says the credit-stress model
+       "switched on late in 2020"; it switched on on 23 March 2020, and our definition's
+       "late in March 2020" invites the slip. p7 infers that returns exceeded free cash
+       flow plus the note repayment; they did not ($5.12B against $5.64B), and the
+       comparison was never put to the calculator.
+     - The overs are the familiar kinds: unlike measures compared (MCK p6, SYK p2, CL p2),
+       a cause or lead the quotes do not give (INTU p2, CL p3, PH p7), a risk factor
+       stated as fact (INTU p11), a one-off's direction (MCK p9).
+     - The verifier flagged 21 paragraphs and caught 4 of the 10.
+   - Fixes:
+     - A small integer after a dollar sign ("by $7 in 2025") is an amount, and so is one
+       next to another number in a row ("(1) (9) (253)"). A row's footnote marker "(1)"
+       now reads as a cell too, as it already did in rows of four numbers. Replayed on
+       the 80 marked memos (9,968 figures), no figure loses a source. Two gain one, both
+       real cells: PGR's "(5)" (a 5% fall) and MCD's "$ (8)" ($8M of gains). CL's and PH's
+       repairs had already replaced the blocked figures.
+     - The credit-stress definition gives the date: "For COVID it switched on on 23 March
+       2020, after the sell-off had begun."
+   - Blind sets so far, as marked: 10/117, 18/113 (8 of its marks later found to be
+     sourced), 14/117 and 10/117, or 52 of 464 (11%), 9 of them wrong. Set 6 found no
+     new kind of error, so it ends the fresh sets: the pooled 464 paragraphs are the
+     baseline, and a fresh set is run only for a change meant to move the rate.
+4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
+   server exposing the tools so Claude Code and the desktop app can use them;
+   study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
+
+## Layout
+
+```
+src/auto_researcher/workstation/
+  schemas.py        typed objects: Request, Plan, Evidence, Claim, Metric, ContextItem,
+                    DraftMemo, Flag, ReviewPacket
+  state.py          WorkflowState: per-role write permissions, audit log, version vector
+  llm.py            LLM protocol; ScriptedLLM for tests (Claude client in Phase 2)
+  tools/base.py     tool protocols, as-of enforcement, snapshot ids
+  tools/fixtures.py fixture-backed tools
+  agents.py         filing, bear-case, data and context analysts
+  gates.py          deterministic checks -> flags
+  orchestrator.py   the workflow
+  packet.py         review packet and allowed actions
+  runs.py           run storage
+tests/test_workstation.py   the fixture suite
+```
