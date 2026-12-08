@@ -1,0 +1,135 @@
+"""Earnings without one-offs: the drafter names the items, code checks them and does the sums.
+
+In the blind reviews of fresh sets 5 and 6, 13 of 20 memos were asked for the same thing:
+take the impairment, divestiture gain or restructuring charge out of TTM net income and
+show the P/E without it. The memos named the items and said they "may flatter" the
+multiple, without the sum. A draft now lists each item (``schemas.OneOff``) with its
+quoted amount, which way it moved net income, whether the amount is before or after
+tax, and the period it covers. Code:
+
+* evaluates the amount with the calculator, so it must be a number in a cited quote;
+* keeps the item only if its period lies inside the TTM window of net income, and the
+  filing it is quoted from can report that period (a 10-Q covers at most nine months);
+* taxes a pre-tax amount at the quoted rate the draft gives, or at 21%, the US statutory
+  rate, which the memo must call an assumption;
+* returns the after-tax items (o1, o2, ...), net income without them (n1), the P/E
+  without them (n2) and their net effect on net income (n3, positive when they raised
+  it) and, when an item was pre-tax, the tax rate applied (n4), as metrics the paragraphs
+  cite like calculations.
+
+A rejected item is a blocking flag: earnings without it would be wrong, so the repair
+must correct the item or drop it.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+from .calc import CalcError, evaluate
+from .schemas import Claim, ContextItem, Document, Flag, Metric, Normalisation
+
+STATUTORY_RATE = 0.21
+SLACK_DAYS = 20     # 52/53-week years: period ends this close count as the same date
+QUARTER_MONTHS = (3, 6, 9, 12)
+
+
+def _metric(mid: str, name: str, value: float, unit: str, ni: Metric, used: list[str], definition: str,
+            formula: str) -> Metric:
+    return Metric(id=mid, name=name, value=value, unit=unit, as_of=ni.as_of,  # type: ignore[arg-type]
+                  available_date=ni.available_date, period=ni.period, source=f"normalisation: {formula}",
+                  snapshot_id="calc:" + ";".join(dict.fromkeys(used)), max_age_days=100_000, definition=definition)
+
+
+def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[ContextItem],
+              claims: dict[str, Claim], documents: dict[str, Document], as_of: date,
+              stage: str = "") -> tuple[list[Metric], list[Flag]]:
+    """(the normalised metrics, flags for items that cannot be used)."""
+    if norm is None or not norm.one_offs:
+        return [], []
+    flags: list[Flag] = []
+
+    def reject(ref: str, message: str) -> None:
+        flags.append(Flag(code="one_off_rejected", ref=ref, stage=stage, message=message))
+
+    m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
+    by_name = {m.name: m for m in metrics}
+    ni, pe = by_name.get("net_income_ttm"), by_name.get("pe_ttm")
+    if ni is None or ni.value is None:
+        reject("normalisation", "there is no TTM net income to take the one-offs out of: leave normalisation empty")
+        return [], flags
+
+    rate, rate_note, rate_formula = STATUTORY_RATE, "21%, the US statutory rate (an assumption)", "0.21"
+    rate_used: list[str] = []
+    if norm.tax_rate:
+        try:
+            rate, rate_used = evaluate(norm.tax_rate, m_by_id, c_by_id, claims)
+        except CalcError as e:
+            reject("normalisation", f"tax rate {norm.tax_rate!r}: {e}")
+            return [], flags
+        if not 0 <= rate < 0.5:
+            reject("normalisation", f"tax rate {norm.tax_rate!r} is {rate:.3f}, not a rate between 0 and 50%")
+            return [], flags
+        rate_note, rate_formula = f"{rate:.1%}, quoted ({norm.tax_rate})", norm.tax_rate
+
+    end = ni.as_of
+    start = end - timedelta(days=365)
+    out: list[Metric] = []
+    effects: list[tuple[str, float]] = []
+    for o in norm.one_offs:
+        label = f"{o.id} ({o.description})"
+        if o.months not in QUARTER_MONTHS:
+            reject(o.id, f"{label}: a period of {o.months} months; use 3, 6, 9 or 12")
+            continue
+        try:
+            amount, used = evaluate(o.amount, m_by_id, c_by_id, claims)
+        except CalcError as e:
+            reject(o.id, f"{label}: amount {o.amount!r}: {e}")
+            continue
+        if amount <= 0:
+            reject(o.id, f"{label}: the amount must be positive; 'effect' says which way it moved net income")
+            continue
+        begins = o.period_end - timedelta(days=round(o.months * 365 / 12))
+        if o.period_end > end + timedelta(days=SLACK_DAYS) or begins < start - timedelta(days=SLACK_DAYS):
+            reject(o.id, f"{label}: its period ({begins} to {o.period_end}) is not inside the TTM window of net "
+                         f"income ({start} to {end}), so it cannot be taken out of TTM earnings. Report it with "
+                         "its own period instead, or quote the amount for a period inside the window.")
+            continue
+        docs = [documents[e.doc_id] for u in used if "[" in u and u.split("[", 1)[0] in claims
+                for e in claims[u.split("[", 1)[0]].evidence if e.doc_id in documents]
+        if docs and not any(d.filed >= o.period_end and (o.months <= 9 or not d.form.upper().startswith("10-Q"))
+                            for d in docs):
+            reject(o.id, f"{label}: no filing it is quoted from can report a {o.months}-month period ending "
+                         f"{o.period_end} (a 10-Q covers at most nine months, and a filing comes after its period)")
+            continue
+        taxed = o.basis == "pre_tax"
+        after = amount * (1 - rate) if taxed else amount
+        effects.append((o.id, after if o.effect == "gain" else -after))
+        how = f"taxed at {rate_note}" if taxed else "as quoted, after tax"
+        out.append(_metric(o.id, f"{o.description}: {o.effect}, after tax", after, "usd", ni,
+                           used + (rate_used if taxed else []),
+                           f"A one-off {o.effect} in TTM net income, {how}, for the period ending {o.period_end}.",
+                           f"({o.amount}) * (1 - {rate_formula})" if taxed else o.amount))
+    if not effects:
+        return out, flags
+
+    net = sum(v for _, v in effects)
+    ids = [i for i, _ in effects]
+    names = ", ".join(ids)
+    clean = ni.value - net
+    out.append(_metric("n1", f"net income TTM excluding one-offs ({names})", clean, "usd", ni, [ni.id, *ids],
+                       f"TTM net income without {names}: their after-tax amounts are added back (charges) or "
+                       f"taken off (gains). Pre-tax items taxed at {rate_note}.",
+                       ni.id + "".join(f" {'+' if v < 0 else '-'} {i}" for i, v in effects)))
+    if pe is not None and pe.value is not None and clean > 0:
+        out.append(_metric("n2", f"P/E TTM excluding one-offs ({names})", pe.value * ni.value / clean, "x", ni,
+                           [pe.id, ni.id, "n1"],
+                           "Market cap / TTM net income without the one-offs (n1): the same market cap as pe_ttm.",
+                           f"{pe.id} * {ni.id} / n1"))
+    out.append(_metric("n3", f"net effect of one-offs ({names}) on TTM net income", net, "usd", ni, ids,
+                       "Positive: the one-offs raised reported net income, so reported P/E is lower than without "
+                       "them. Negative: they lowered it, so reported P/E is higher.",
+                       "".join(f" {'-' if v < 0 else '+'} {i}" for i, v in effects).lstrip(" +")))
+    if any(o.basis == "pre_tax" for o in norm.one_offs if o.id in ids):
+        out.append(_metric("n4", "tax rate applied to the pre-tax one-offs", rate, "pct", ni, rate_used,
+                           f"{rate_note[0].upper()}{rate_note[1:]}.", rate_formula))
+    return out, flags

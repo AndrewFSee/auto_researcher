@@ -62,6 +62,11 @@ CATALOGUE: dict[str, tuple[Unit, str]] = {
     "max_drawdown_252d": ("pct", "largest peak-to-trough fall over 252 days"),
     "beta_252d": ("ratio", "beta of daily returns to SPY, 252 days"),
 }
+# Returned beside P/E or market cap, not offered to the plan: the normaliser takes one-offs
+# out of it (``workstation.normalise``).
+HIDDEN: dict[str, tuple[Unit, str]] = {
+    "net_income_ttm": ("usd", "net income, TTM: the denominator of pe_ttm"),
+}
 PRICE_METRICS = {"price", "return_1m", "return_12m", "return_12m_vs_spy", "volatility_63d", "max_drawdown_252d",
                  "beta_252d"}
 MIXED_METRICS = {"market_cap", "pe_ttm", "ev_to_ebitda", "fcf_yield"}   # last close with filed fundamentals
@@ -270,6 +275,9 @@ class TickerLakeMetrics:
                 else:
                     out.append(self._metric(f"m{k}", f"{name}_1y_ago", name, then.get(name),
                                             as_of - timedelta(days=PAST_DAYS), extra_age=PAST_DAYS))
+        if {"pe_ttm", "market_cap"} & set(names):
+            out.append(self._metric(f"m{len(names) + len(past) + 1}", "net_income_ttm", "net_income_ttm",
+                                    values.get("net_income_ttm"), as_of))
         return out
 
     def _margin_year_before(self, ticker: str, name: str, now: tuple[float, date, date, str] | None,
@@ -285,7 +293,7 @@ class TickerLakeMetrics:
     @staticmethod
     def _metric(mid: str, name: str, base: str, v: tuple[float, date, date, str] | None, as_of: date,
                 extra_age: int = 0, note: str | None = None) -> Metric:
-        unit, desc = CATALOGUE[base]
+        unit, desc = {**CATALOGUE, **HIDDEN}[base]
         definition = " ".join(filter(None, [desc + ".", READINGS.get(base)]))
         if note:
             definition = f"{definition} {note}"
@@ -339,6 +347,8 @@ class TickerLakeMetrics:
                           ("net_margin", "net_income")):
             a, b = pair(top, "revenue")
             put(name, ratio(a, b), a, b)
+        if ni:
+            put("net_income_ttm", ni.value, ni)
         if cfo:
             put("operating_cash_flow_ttm", cfo.value, cfo)
         f_cfo, f_capex = pair("operating_cash_flow", "capex")

@@ -259,7 +259,12 @@ def test_margins_and_multiples_come_with_their_values_a_year_earlier(tmp_path):
     tool = TickerLakeMetrics(_tickerlake(tmp_path))
     as_of = date(2026, 3, 31)
     got = {m.name: m for m in tool.metrics("ACME", ["operating_margin", "pe_ttm", "revenue_ttm"], as_of)}
-    assert set(got) == {"operating_margin", "pe_ttm", "revenue_ttm", "operating_margin_1y_ago", "pe_ttm_1y_ago"}
+    assert set(got) == {"operating_margin", "pe_ttm", "revenue_ttm", "operating_margin_1y_ago", "pe_ttm_1y_ago",
+                        "net_income_ttm"}
+    # P/E brings its denominator, for the normaliser (it is not offered to the plan).
+    now = tool.compute("ACME", as_of)
+    assert got["pe_ttm"].value == pytest.approx(now["market_cap"][0] / got["net_income_ttm"].value)
+    assert "net_income_ttm" not in tool.available()
     then = tool.compute("ACME", date(2025, 3, 31))
     assert got["pe_ttm_1y_ago"].value == pytest.approx(then["pe_ttm"][0])
     assert got["operating_margin_1y_ago"].value == pytest.approx(0.15) and got["operating_margin"].value == pytest.approx(0.15)
@@ -267,7 +272,7 @@ def test_margins_and_multiples_come_with_their_values_a_year_earlier(tmp_path):
     assert "a year before the as-of date" in got["pe_ttm_1y_ago"].definition
     assert "lowers P/E" in got["pe_ttm"].definition
     assert got["pe_ttm"].period.startswith("price 2026-03-31, fundamentals to 2025-12-31")
-    assert sorted(m.id for m in got.values()) == ["m1", "m2", "m3", "m4", "m5"]
+    assert sorted(m.id for m in got.values()) == ["m1", "m2", "m3", "m4", "m5", "m6"]
     assert check_inputs(list(got.values()), [], as_of) == []   # a year old by design, not stale
 
 

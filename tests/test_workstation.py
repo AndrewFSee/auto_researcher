@@ -709,3 +709,94 @@ def test_the_unquoted_warning_shows_only_where_a_paragraph_relies_on_the_figure(
     packet, state, _ = run(filing=filing)
     assert any(f.code == "unquoted_figure" for f in state.flags)
     assert "unquoted_figure" not in to_markdown(packet)
+
+
+# -- normalised earnings ------------------------------------------------------------------
+
+TEN_K = Document(doc_id="acme-10k-2025-notes", ticker="ACME", form="10-K", filed=date(2026, 2, 20),
+                 section="Item 8 Notes",
+                 text=("Net income in 2025 included a goodwill impairment of $100 million. In 2025 we sold the Widgets "
+                       "business for a gain of $50 million, after tax. The effective tax rate for 2025 was 25.0%."))
+TEN_Q = Document(doc_id="acme-10q-2026q1", ticker="ACME", form="10-Q", filed=date(2026, 5, 1), section="Item 2",
+                 text="Restructuring charges were $30 million in the first quarter of 2026.")
+NI = metric("m10", "net_income_ttm", 610e6, "usd", as_of=date(2025, 12, 31)).model_copy(update={"max_age_days": 400})
+PE = metric("m11", "pe_ttm", 20.0, "x", as_of=AS_OF)
+
+
+def _one_off(oid, amount, effect="charge", basis="pre_tax", period_end=date(2025, 12, 31), months=12):
+    return {"id": oid, "description": f"item {oid}", "amount": amount, "effect": effect, "basis": basis,
+            "period_end": period_end.isoformat(), "months": months}
+
+
+def _normalise(one_offs, tax_rate=None):
+    from auto_researcher.workstation.normalise import normalise
+    from auto_researcher.workstation.schemas import Normalisation
+    claims = {"f1": _claim("Impairment.", "a goodwill impairment of $100 million", doc=TEN_K, cid="f1"),
+              "f2": _claim("Gain.", "a gain of $50 million, after tax", doc=TEN_K, cid="f2"),
+              "f3": _claim("Tax.", "The effective tax rate for 2025 was 25.0%", doc=TEN_K, cid="f3"),
+              "f4": _claim("Restructuring.", "Restructuring charges were $30 million", doc=TEN_Q, cid="f4")}
+    norm = Normalisation.model_validate({"one_offs": one_offs, "tax_rate": tax_rate})
+    got, flags = normalise(norm, [NI, PE], [], claims, {d.doc_id: d for d in (TEN_K, TEN_Q)}, AS_OF)
+    return {m.id: m for m in got}, flags
+
+
+def test_one_offs_are_taxed_signed_and_taken_out_of_ttm_net_income():
+    got, flags = _normalise([_one_off("o1", 'f1["100"] * 1e6'),
+                             _one_off("o2", 'f2["$50 million"]', effect="gain", basis="after_tax")],
+                            tax_rate='f3["25.0%"]')
+    assert flags == []
+    assert got["o1"].value == pytest.approx(75e6) and got["o2"].value == pytest.approx(50e6)
+    assert got["n3"].value == pytest.approx(-25e6)            # the charge outweighs the gain: earnings were lowered
+    assert got["n1"].value == pytest.approx(635e6)
+    assert got["n2"].value == pytest.approx(20.0 * 610 / 635)  # same market cap, cleaner earnings: a lower P/E
+    assert "quoted" in got["n1"].definition and got["o1"].snapshot_id == 'calc:f1[100];f3[25.0%]'
+    assert got["n4"].value == pytest.approx(0.25) and got["n4"].snapshot_id == 'calc:f3[25.0%]'
+    # With no quoted rate, a pre-tax item is taxed at 21%, and the definitions say it is assumed.
+    got, _ = _normalise([_one_off("o1", 'f1["100"] * 1e6')])
+    assert got["o1"].value == pytest.approx(79e6) and "assumption" in got["n1"].definition
+
+
+def test_a_one_off_outside_the_ttm_window_or_not_in_a_quote_is_rejected_and_blocks():
+    from auto_researcher.workstation.repair import repairable
+    got, flags = _normalise([
+        _one_off("o1", 'f1["100"] * 1e6', period_end=date(2025, 6, 30)),     # half of it before the window
+        _one_off("o2", 'f4["30"] * 1e6', period_end=date(2026, 3, 31), months=12),  # a 10-Q, and after the TTM
+        _one_off("o3", 'f4["30"] * 1e6', period_end=date(2025, 12, 31), months=3),  # filed after, but a later quarter
+        _one_off("o4", 'f1["120"] * 1e6'),                                     # not in the quote
+        _one_off("o5", 'f2["50"] * 1e6', effect="gain", basis="after_tax", months=7)])
+    assert [f.ref for f in flags] == ["o1", "o2", "o4", "o5"] and all(f.blocking for f in flags)
+    assert "not inside the TTM window" in flags[0].message and "not in claim f1" in flags[2].message
+    assert set(got) == {"o3", "n1", "n2", "n3", "n4"}    # the rest still computed; the block makes the repair fix them
+    assert repairable(flags) == {"normalisation"}
+
+
+def test_a_memo_cites_earnings_without_one_offs_and_a_repair_can_fix_a_rejected_item():
+    filing = {"claims": [*FILING["claims"], {
+        "id": "c", "section": "s1", "text": "Net income included a $100 million impairment.",
+        "evidence": [{"doc_id": TEN_K.doc_id, "quote": "Net income in 2025 included a goodwill impairment of "
+                                                         "$100 million"}]}]}
+    plan = {**PLAN, "metrics": [*PLAN["metrics"], "net_income_ttm", "pe_ttm"]}
+    p = para("Earnings quality", "Without the impairment, net income would be $689 million and the P/E 17.7x "
+                                 "rather than 20.0x, taxing the charge at an assumed 21%.", ["f3"], ["m10", "m11", "n1", "n2", "n4"])
+    good = {**draft([*GOOD, p]), "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6')]}}
+    packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
+                           drafts=[good])
+    assert codes(packet) == []
+    assert {m.id for m in state.calculations} == {"o1", "n1", "n2", "n3", "n4"}
+    # A wrong period is rejected; the repair corrects the item and the memo passes.
+    bad = {**good, "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6', period_end=date(2025, 6, 30))]}}
+    fix = {"normalisation": good["normalisation"]}
+    packet, state, llm = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
+                             drafts=[bad], repairs=[fix])
+    assert codes(packet) == [] and len(state.drafts) == 2
+    repair = next(c for c in llm.calls if c["role"] == "orchestrator_repair")
+    assert any(f.startswith("one_off_rejected (o1)") for f in repair["inputs"]["problems"])
+
+
+def test_normalised_figures_show_their_formulas():
+    got, _ = _normalise([_one_off("o1", 'f1["100"] * 1e6'),
+                         _one_off("o2", 'f2["50"] * 1e6', effect="gain", basis="after_tax")])
+    assert {k: m.source for k, m in got.items()} == {
+        "o1": 'normalisation: (f1["100"] * 1e6) * (1 - 0.21)', "o2": 'normalisation: f2["50"] * 1e6',
+        "n1": "normalisation: m10 + o1 - o2", "n2": "normalisation: m11 * m10 / n1",
+        "n3": "normalisation: - o1 + o2", "n4": "normalisation: 0.21"}

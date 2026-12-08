@@ -17,15 +17,20 @@ REPAIR_TASK = (
     "keeping what it says where the evidence supports it; or list its ref in drop if it cannot be supported. "
     "For a figure with no source, cite the metric, claim or calculation that holds it, add a calculation, or "
     "remove the figure. For a failed calculation, return a corrected one with the same id, or drop it and "
-    "fix the paragraphs that cite it. For a bear-case claim the memo neither uses nor omits, add a paragraph "
+    "fix the paragraphs that cite it. For a rejected one-off, return the whole normalisation with the item "
+    "corrected or removed, and fix the paragraphs that cite it or n1, n2, n3. For a bear-case claim the memo neither uses nor omits, add a paragraph "
     "that uses it or list it in omitted_claims with a reason. Paragraphs no problem names stay as they are. "
     "The memo's rules, which the fixed paragraphs must follow: "
 )   # the orchestrator appends the drafting task
 
 
 def repairable(flags: list[Flag]) -> set[str]:
-    """The paragraph refs the blocking flags name: only these may be replaced or dropped."""
-    return {f.ref for f in flags if f.blocking and f.ref and f.ref.startswith("p") and f.ref[1:].isdigit()}
+    """The paragraph refs the blocking flags name: only these may be replaced or dropped;
+    and "normalisation" when a one-off was rejected."""
+    out = {f.ref for f in flags if f.blocking and f.ref and f.ref.startswith("p") and f.ref[1:].isdigit()}
+    if any(f.blocking and f.code == "one_off_rejected" for f in flags):
+        out.add("normalisation")
+    return out
 
 
 def apply_repair(memo: DraftMemo, repair: MemoRepair, allowed: set[str]) -> tuple[DraftMemo, list[str]]:
@@ -51,5 +56,11 @@ def apply_repair(memo: DraftMemo, repair: MemoRepair, allowed: set[str]) -> tupl
     omitted.update({o.claim_id: o for o in repair.omitted_claims})
     calcs = {c.id: c for c in memo.calculations if c.id not in set(repair.drop_calculations)}
     calcs.update({c.id: c for c in repair.calculations})
+    normalisation = memo.normalisation
+    if repair.normalisation is not None:
+        if "normalisation" in allowed:
+            normalisation = repair.normalisation
+        else:
+            refused.append("normalisation: no problem named it")
     return memo.model_copy(update={"paragraphs": kept, "omitted_claims": list(omitted.values()),
-                                   "calculations": list(calcs.values())}), refused
+                                   "calculations": list(calcs.values()), "normalisation": normalisation}), refused

@@ -14,6 +14,7 @@ from . import gates
 from .calc import run_calculations
 from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst
 from .llm import LLM
+from .normalise import normalise
 from .packet import ReviewPacket, build_packet
 from .repair import REPAIR_TASK, apply_repair, repairable
 from .verify import VERIFY_TASK, Verification, Verifier, to_flags
@@ -54,7 +55,18 @@ DRAFT_TASK = (
     "the quarter and the year to date side by side: take the column for the window you mean. Each quote "
     "shows the form and filing date of its "
     "document: use the latest period the evidence covers. Work out which way a distortion moves a ratio from "
-    "its formula: a one-off gain raises earnings, so it lowers P/E. input_flags lists problems found before "
+    "its formula: a one-off gain raises earnings, so it lowers P/E. When the quotes give one-off items inside "
+    "the TTM window of net_income_ttm (impairments, gains or losses on selling businesses or investments, "
+    "restructuring, litigation or settlement charges, one-off tax items or refunds), list each in "
+    "normalisation.one_offs: its quoted amount as a formula (f8[\"919\"] * 1e6), whether it was a charge or a "
+    "gain, whether the amount is pre-tax or after tax, and the period it covers. Code takes them out of TTM net "
+    "income and returns each item after tax (o1, o2, ...), net income without them (n1), P/E without them (n2) "
+    "and their net effect on net income (n3), and the tax rate it applied to pre-tax items (n4); state n1 and n2 beside the reported figures, citing those ids, "
+    "rather than saying the items may flatter earnings. Code rejects an item whose period is not inside the TTM "
+    "window: a fiscal-year amount fits only when that fiscal year is the TTM, so for a later TTM take the "
+    "quarter or year-to-date amount. Give tax_rate as a quoted effective rate for the same window if there is "
+    "one; otherwise code applies 21%, and the memo must call that rate an assumption, citing n4. Leave normalisation "
+    "empty when there is no net_income_ttm or no such item. input_flags lists problems found before "
     "drafting: the limitations paragraphs must cover each one. If feedback is given, fix exactly those "
     "problems."
 )
@@ -158,9 +170,13 @@ class Workstation:
 
         def check(memo: DraftMemo, stage: str) -> list[Flag]:
             calcs, errors = run_calculations(memo.calculations, state.metrics, state.context, claims, request.as_of)
-            state.write("calculator", "calculations", calcs)
             flags = [Flag(code="calculation_error", ref=cid, stage=stage,
                           message=f"calculation {cid} failed: {err}") for cid, err in errors.items()]
+            normal, n_flags = normalise(memo.normalisation, [*state.metrics, *calcs], state.context, claims,
+                                        state.documents, request.as_of, stage)
+            calcs = [*calcs, *normal]
+            state.write("calculator", "calculations", calcs)
+            flags += n_flags
             return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
                                             stage=stage, documents=state.documents)
 

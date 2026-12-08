@@ -755,6 +755,29 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      sourced), 14/117 and 10/117, or 52 of 464 (11%), 9 of them wrong. Set 6 found no
      new kind of error, so it ends the fresh sets: the pooled 464 paragraphs are the
      baseline, and a fresh set is run only for a change meant to move the rate.
+
+   **Normalised earnings** (built 2026-12-08, not yet run). In sets 5 and 6, 13 of 20
+   reviews asked for the same addition: take the impairment, divestiture gain or
+   restructuring charge out of earnings and show the P/E without it. The memos named the
+   items and said they "may flatter" the multiple, without the sum. Only 3 of the 20
+   memos were voted useful overall.
+   - The metric tool returns `net_income_ttm` (the P/E's denominator) whenever the plan
+     asks for P/E or market cap. It is not offered to the plan.
+   - The draft lists each one-off in `normalisation.one_offs`: a calculator formula for
+     its quoted amount, charge or gain, pre-tax or after tax, and the period the amount
+     covers (end date and 3, 6, 9 or 12 months). It may give a quoted effective tax rate.
+   - Code (`normalise.py`) rejects an item whose amount is not in a cited quote, whose
+     period is not inside the TTM window of net income, or whose quoted filing cannot
+     report that period (a 10-Q covers at most nine months). A rejection blocks, and the
+     repair may replace the whole normalisation. A fiscal-year amount fits only when that
+     year is the TTM; otherwise the drafter must quote the quarter or year-to-date amount.
+   - Code taxes pre-tax items at the quoted rate or at 21% (an assumption the memo must
+     state) and returns each item after tax (o1, o2, ...), net income without them (n1),
+     P/E without them (n2), their net effect on net income (n3) and the tax rate used
+     (n4). Paragraphs cite these like calculations, and the number gate traces them.
+   - The test is usefulness, not the error rate: rerun set 6's ten companies as of the
+     same date and mark them blind, then compare the overall votes (2 useful of 10 in
+     set 6) and the not-right rate (10 of 117).
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
