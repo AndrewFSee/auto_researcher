@@ -800,3 +800,13 @@ def test_normalised_figures_show_their_formulas():
         "o1": 'normalisation: (f1["100"] * 1e6) * (1 - 0.21)', "o2": 'normalisation: f2["50"] * 1e6',
         "n1": "normalisation: m10 + o1 - o2", "n2": "normalisation: m11 * m10 / n1",
         "n3": "normalisation: - o1 + o2", "n4": "normalisation: 0.21"}
+
+
+def test_the_calculator_reads_a_tables_small_and_bracketed_cells():
+    from auto_researcher.workstation.calc import CalcError, evaluate
+    claims = {"f8": _claim("Gains.", "Gain on sale of businesses (1) (9) (253)", cid="f8"),
+              "f1": _claim("Prose.", "We have 3 segments and 9 plants.", cid="f1")}
+    assert evaluate('f8["(9)"] * 1e6', {}, {}, claims) == (9e6, ["f8[(9)]"])
+    assert evaluate('f8["9"] + f8["253"]', {}, {}, claims)[0] == 262
+    with pytest.raises(CalcError):              # prose counts are not amounts, here as in the gate
+        evaluate('f1["9"]', {}, {}, claims)

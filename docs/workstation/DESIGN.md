@@ -778,6 +778,15 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - The test is usefulness, not the error rate: rerun set 6's ten companies as of the
      same date and mark them blind, then compare the overall votes (2 useful of 10 in
      set 6) and the not-right rate (10 of 117).
+   - Run 2026-12-08 (`pilots/2026-10-15_10_norm6.json`, $2.82 with cached plans and
+     notes). Seven memos list one-offs (INTU, SYK, CL, PH, MCK, LOW, CTAS); CSX, LRCX
+     and MSFT list none. All eleven accepted items match their quotes and windows. CL's
+     P/E without its Q4 2025 after-tax impairment of $794M is 26.1x against 36.2x
+     reported, as set 6's reviewer worked out by hand. MCK and LOW call the 21% rate an
+     assumption; INTU and MCK note that their "one-off" restructuring recurs.
+   - PH failed: its $9M divestiture gain is the cell "(9)", and the calculator, unlike the
+     gate since 8c71679, did not read small cells. The calculator now reads quotes as the
+     gate does, and accepts "(9)" as 9. PH was rerun alone ($0.06) and passes.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
