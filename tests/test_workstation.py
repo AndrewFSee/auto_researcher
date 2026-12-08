@@ -627,6 +627,29 @@ def test_a_table_rows_small_integers_are_sources_but_prose_counts_are_not():
         "30%": ("f9 quote",), "8 points": ("f9 quote",), "6 points": ("f9 quote",)}
 
 
+def test_a_small_amount_after_a_dollar_sign_or_beside_table_cells_is_a_source():
+    from auto_researcher.workstation.gates import source_numbers, trace_numbers
+    from auto_researcher.workstation.schemas import Paragraph
+    # CL: a table in millions quoted without its scale word; PH: a row of three numbers.
+    assert [n.text for n in source_numbers("would have increased Interest expense by $7 in 2025")] == ["$7"]
+    assert [n.text for n in source_numbers("Gain on sale of businesses (1) (9) (253)")] == ["253", "1", "9"]
+    # Prose counts stay counts, a dollar amount with digits is read once.
+    assert [n.text for n in source_numbers("Item 7 covers 3 segments.")] == []
+    assert [n.text for n in source_numbers("a $75 charge")] == ["$75"]
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    quote = "a 1% increase in interest rates would have increased Interest expense by $7 in 2025"
+    row = "Gain on sale of businesses (1) (9) (253)"
+    claims = {"f1": _claim("Rates.", quote, doc=MDA.model_copy(update={"text": quote}), cid="f1"),
+              "f2": _claim("Gains.", row, doc=MDA.model_copy(update={"text": row}), cid="f2")}
+    p = Paragraph(section="s", text="A 1% rate rise would have added $7 million to interest expense, and the "
+                                    "gain on sale of businesses fell to $9M from $253M.", claim_ids=["f1", "f2"])
+    # The row's footnote marker "(1)" reads as a cell too, as in longer rows: the cost of
+    # reading short rows.
+    assert {t.text: t.sources for t in trace_numbers(p, req, claims, {}, {})} == {
+        "1%": ("f1 quote", "f2 quote"), "$7 million": ("f1 quote",), "$9M": ("f2 quote",),
+        "$253M": ("f2 quote",)}
+
+
 def test_a_source_that_matches_in_value_only_is_labelled_and_listed_last():
     from auto_researcher.workstation.gates import trace_numbers
     from auto_researcher.workstation.schemas import Paragraph

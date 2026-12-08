@@ -369,19 +369,27 @@ def source_numbers(text: str) -> list[Number]:
     return [n for n, _, _ in source_spans(text)]
 
 
-_SMALL = re.compile(r"(?<![\w.,\-/$])[1-9](?![\w.,/\-]|\s*%)")
+_SMALL = re.compile(r"(?<![\w.,\-/])(\$\s?)?([1-9])(?![\w.,/\-]|\s*%)")
 _TOKEN = re.compile(r"(?<![\w.])\d[\d,.]*")
+# A number next to the small integer, with only spaces, brackets or dashes between: "(1) (9) (253)".
+_NUM_BEFORE = re.compile(r"\d[)%]?[\s(—–$-]*$")
+_NUM_AFTER = re.compile(r"^[\s)—–-]*[($]?\d")
 
 
 def source_spans(text: str) -> list[tuple[Number, int, int]]:
-    """``source_numbers`` with each number's start and end in ``text``. A table row's small
-    integers count too ("Pricing 4 3", "Loss contingency — 8"): a memo writes them "4
-    points" or "8%". In prose they stay counts ("two segments", "Item 7")."""
+    """``source_numbers`` with each number's start and end in ``text``. Small integers count
+    too where they are amounts: after a dollar sign ("by $7 in 2025", a table in millions),
+    or in a table row ("Pricing 4 3", "Loss contingency — 8", "(1) (9) (253)"), which a memo
+    writes "$7 million", "4 points" or "8%". In prose they stay counts ("two segments",
+    "Item 7")."""
     out = number_spans(text)
     for m in _SMALL.finditer(text):
-        if len(_TOKEN.findall(_sentence(text, m.start(), m.end()))) >= 4:
-            n = float(m.group(0))
-            out.append((Number(m.group(0), n, 0.5, "", raw=n, raw_tol=0.5, plain=True), m.start(), m.end()))
+        s, e = m.start(2), m.end(2)
+        dollar = bool(m.group(1))
+        if (dollar or len(_TOKEN.findall(_sentence(text, s, e))) >= 4
+                or _NUM_BEFORE.search(text[max(0, s - 12):s]) or _NUM_AFTER.match(text[e:e + 12])):
+            n = float(m.group(2))
+            out.append((Number(m.group(0), n, 0.5, "", raw=n, raw_tol=0.5, plain=not dollar), m.start(), e))
     for m in _SPELLED_NUM.finditer(text):
         n = _WORD_NUMS[m.group(1).lower()] + (_WORD_NUMS[m.group(2).lower()] if m.group(2) else 0)
         unit = m.group(3).lower()

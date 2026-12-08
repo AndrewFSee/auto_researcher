@@ -71,8 +71,8 @@ READINGS: dict[str, str] = {
     "recession_probability": ("A nowcast of whether the US is in recession now, not a forecast for the memo's "
                               "horizon: its 12-month-ahead skill is chance. Its as_of is the date of the data, "
                               "which can lag the memo's date by weeks."),
-    "credit_stress_probability": ("The probability that credit is in a stress regime now, not a forecast; it "
-                                  "switched on late in March 2020."),
+    "credit_stress_probability": ("The probability that credit is in a stress regime now, not a forecast. For "
+                                  "COVID it switched on on 23 March 2020, after the sell-off had begun."),
     "baa_spread_bps": "Higher means costlier corporate credit; lower means cheaper corporate credit.",
     "baa_spread_percentile": ("Share of days since 1990 with a spread at or below today's. A low percentile means "
                               "spreads are narrow: corporate borrowing is cheap relative to history (loose, not "

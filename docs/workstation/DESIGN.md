@@ -715,6 +715,46 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      drafting prompt (added after the pilot so memos would not read a low percentile as
      tight credit). Both now say borrowing is cheap relative to history and that the
      spread does not show whether a given company can borrow.
+
+   **Sixth fresh set** (run 2026-12-06, marked blind 2026-12-08). Ten companies as of
+   2026-10-15: INTU, SYK, CL, CSX, LRCX, PH, MCK, LOW, CTAS and MSFT
+   (`pilots/2026-10-15_10_fresh6.json`), each with at most 2 empty metrics.
+   - The set cost $4.02, all ten pass, and five needed one repair, over ten blocked figures.
+   - Eight blocks were real: the figure is in the filings, but no quote the paragraph
+     cites holds it (INTU 73% and 14%, PH 8.3%, 0.65 and $7.75 billion twice, MCK 45%,
+     LOW 0.2%), or the paragraph left out the item (MCK's growth score). The repairs
+     added the citation and kept the sentence.
+   - Two were false blocks, both older than the recent tracing changes: CL's "$7 million"
+     is quoted as "by $7 in 2025" (an amount with no scale word), and PH's "$9M" is the
+     cell "(9)" in "Gain on sale of businesses (1) (9) (253)", a row of three numbers.
+     Small integers are read only in rows of four or more. The repairs replaced the
+     figures with "a modest amount" and "a small amount": vaguer, not wrong.
+   - No memo calls credit "easy" any more; all ten use the new wording.
+   - Marks (nine models, page only, majority vote): 10 of 117 not right (8.5%): 8 over,
+     2 wrong. The marks read as blind: 9 of the 21 paragraphs the verifier flagged got
+     no reviewer vote.
+     - Both wrongs are confirmed, both in LRCX. p11 says the credit-stress model
+       "switched on late in 2020"; it switched on on 23 March 2020, and our definition's
+       "late in March 2020" invites the slip. p7 infers that returns exceeded free cash
+       flow plus the note repayment; they did not ($5.12B against $5.64B), and the
+       comparison was never put to the calculator.
+     - The overs are the familiar kinds: unlike measures compared (MCK p6, SYK p2, CL p2),
+       a cause or lead the quotes do not give (INTU p2, CL p3, PH p7), a risk factor
+       stated as fact (INTU p11), a one-off's direction (MCK p9).
+     - The verifier flagged 21 paragraphs and caught 4 of the 10.
+   - Fixes:
+     - A small integer after a dollar sign ("by $7 in 2025") is an amount, and so is one
+       next to another number in a row ("(1) (9) (253)"). A row's footnote marker "(1)"
+       now reads as a cell too, as it already did in rows of four numbers. Replayed on
+       the 80 marked memos (9,968 figures), no figure loses a source. Two gain one, both
+       real cells: PGR's "(5)" (a 5% fall) and MCD's "$ (8)" ($8M of gains). CL's and PH's
+       repairs had already replaced the blocked figures.
+     - The credit-stress definition gives the date: "For COVID it switched on on 23 March
+       2020, after the sell-off had begun."
+   - Blind sets so far, as marked: 10/117, 18/113 (8 of its marks later found to be
+     sourced), 14/117 and 10/117, or 52 of 464 (11%), 9 of them wrong. Set 6 found no
+     new kind of error, so it ends the fresh sets: the pooled 464 paragraphs are the
+     baseline, and a fresh set is run only for a change meant to move the rate.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
