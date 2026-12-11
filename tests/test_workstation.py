@@ -764,8 +764,9 @@ def test_a_one_off_outside_the_ttm_window_or_not_in_a_quote_is_rejected_and_bloc
         _one_off("o3", 'f4["30"] * 1e6', period_end=date(2025, 12, 31), months=3),  # filed after, but a later quarter
         _one_off("o4", 'f1["120"] * 1e6'),                                     # not in the quote
         _one_off("o5", 'f2["50"] * 1e6', effect="gain", basis="after_tax", months=7)])
-    assert [f.ref for f in flags] == ["o1", "o2", "o4", "o5"] and all(f.blocking for f in flags)
-    assert "not inside the TTM window" in flags[0].message and "not in claim f1" in flags[2].message
+    rejected = [f for f in flags if f.code == "one_off_rejected"]
+    assert [f.ref for f in rejected] == ["o1", "o2", "o4", "o5"] and all(f.blocking for f in rejected)
+    assert "not inside the TTM window" in rejected[0].message and "not in claim f1" in rejected[2].message
     assert set(got) == {"o3", "n1", "n2", "n3", "n4"}    # the rest still computed; the block makes the repair fix them
     assert repairable(flags) == {"normalisation"}
 
@@ -781,14 +782,14 @@ def test_a_memo_cites_earnings_without_one_offs_and_a_repair_can_fix_a_rejected_
     good = {**draft([*GOOD, p]), "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6')]}}
     packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
                            drafts=[good])
-    assert codes(packet) == []
+    assert codes(packet) == ["one_sided_one_offs"]       # a single charge: advisory
     assert {m.id for m in state.calculations} == {"o1", "n1", "n2", "n3", "n4"}
     # A wrong period is rejected; the repair corrects the item and the memo passes.
     bad = {**good, "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6', period_end=date(2025, 6, 30))]}}
     fix = {"normalisation": good["normalisation"]}
     packet, state, llm = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
                              drafts=[bad], repairs=[fix])
-    assert codes(packet) == [] and len(state.drafts) == 2
+    assert codes(packet) == ["one_sided_one_offs"] and len(state.drafts) == 2
     repair = next(c for c in llm.calls if c["role"] == "orchestrator_repair")
     assert any(f.startswith("one_off_rejected (o1)") for f in repair["inputs"]["problems"])
 
@@ -800,6 +801,61 @@ def test_normalised_figures_show_their_formulas():
         "o1": 'normalisation: (f1["100"] * 1e6) * (1 - 0.21)', "o2": 'normalisation: f2["50"] * 1e6',
         "n1": "normalisation: m10 + o1 - o2", "n2": "normalisation: m11 * m10 / n1",
         "n3": "normalisation: - o1 + o2", "n4": "normalisation: 0.21"}
+
+
+def test_a_list_of_charges_only_or_gains_only_is_named_and_flagged_but_does_not_block():
+    got, flags = _normalise([_one_off("o1", 'f1["100"] * 1e6')])
+    assert [(f.code, f.ref, f.blocking) for f in flags] == [("one_sided_one_offs", "normalisation", False)]
+    assert "charges only" in got["n2"].name and "gains in the same window stay in" in flags[0].message
+    got, flags = _normalise([_one_off("o2", 'f2["50"] * 1e6', effect="gain", basis="after_tax")])
+    assert "gains only" in got["n1"].name and "charges in the same window" in flags[0].message
+    got, flags = _normalise([_one_off("o1", 'f1["100"] * 1e6'),
+                             _one_off("o2", 'f2["50"] * 1e6', effect="gain", basis="after_tax")])
+    assert flags == [] and "only" not in got["n2"].name
+
+
+def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
+    from auto_researcher.workstation.packet import print_values, show_value
+    from auto_researcher.workstation.gates import check_memo
+    from auto_researcher.workstation.schemas import DraftMemo
+    assert [show_value(v, u) for v, u in [(6.5798e9, "usd"), (-794e6, "usd"), (63.2e6, "usd"), (0.77644, "pct"),
+                                          (-0.0042, "pct"), (2.0389, "x"), (26.07, "x"), (0.21, "pct")]] == [
+        "$6.58B", "-$794M", "$63.2M", "77.6%", "-0.42%", "2.04x", "26.1x", "21.0%"]
+    calc = metric("c1", "OPHC share of net sales", 0.77644, "pct").model_copy(update={"snapshot_id": "calc:f1[8,297]"})
+    n2 = metric("n2", "P/E excluding the listed one-offs", 17.738, "x").model_copy(update={"snapshot_id": "calc:m11;m10;n1"})
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    memo = DraftMemo.model_validate(draft([
+        para("s", "OPHC had most of net sales (share: c1), and the P/E excluding the listed items (n2) compares "
+                  "with 20.0x reported (m11).", [], ["c1", "n2", "m11"]),
+        para("s", "The P/E excluding the listed items is 17.7x (n2).", [], ["n2"]),   # already printed
+        para("s", "Reported P/E is m11.", [], ["m11"]),                                # not computed: the drafter sees it
+        para("s", "Elsewhere 77.6% is a match by chance. OPHC had the share in c1.", [], ["c1"])]))  # another sentence
+    shown = print_values(memo, req, {}, [calc, n2, PE], [])
+    assert [p.text for p in shown.paragraphs] == [
+        "OPHC had most of net sales (share: c1 = 77.6%), and the P/E excluding the listed items (n2 = 17.7x) "
+        "compares with 20.0x reported (m11).",
+        "The P/E excluding the listed items is 17.7x (n2).", "Reported P/E is m11.",
+        "Elsewhere 77.6% is a match by chance. OPHC had the share in c1 = 77.6%."]
+    # The printed values trace to their ids, so the number gate passes the memo as shown.
+    assert check_memo(shown, req, {}, {}, [calc, n2, PE], []) == []
+
+
+def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():
+    filing = {"claims": [*FILING["claims"], {
+        "id": "c", "section": "s1", "text": "Net income included a $100 million impairment.",
+        "evidence": [{"doc_id": TEN_K.doc_id, "quote": "Net income in 2025 included a goodwill impairment of "
+                                                         "$100 million"}]}]}
+    plan = {**PLAN, "metrics": [*PLAN["metrics"], "net_income_ttm", "pe_ttm"]}
+    p = para("Earnings quality", "Excluding the listed items, the P/E is n2 against 20.0x reported (m11); the "
+                                 "only item is a charge, taxed at an assumed rate (n4).", ["f3"], ["m11", "n2", "n4"])
+    good = {**draft([*GOOD, p]), "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6')]}}
+    packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
+                           drafts=[good])
+    assert codes(packet) == ["one_sided_one_offs"]
+    assert packet.paragraphs[-1].text == ("Excluding the listed items, the P/E is n2 = 17.7x against 20.0x reported "
+                                          "(m11); the only item is a charge, taxed at an assumed rate (n4 = 21.0%).")
+    assert state.drafts[-1].paragraphs[-1].text == packet.paragraphs[-1].text   # the review page traces this text
+    assert "n2 = 17.7x" in to_markdown(packet)
 
 
 def test_the_calculator_reads_a_tables_small_and_bracketed_cells():

@@ -15,7 +15,7 @@ from .calc import run_calculations
 from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst
 from .llm import LLM
 from .normalise import normalise
-from .packet import ReviewPacket, build_packet
+from .packet import ReviewPacket, build_packet, print_values
 from .repair import REPAIR_TASK, apply_repair, repairable
 from .verify import VERIFY_TASK, Verification, Verifier, to_flags
 from .schemas import SCHEMA_VERSION, Claim, Document, DraftMemo, Flag, MemoRepair, Plan, Request
@@ -59,10 +59,19 @@ DRAFT_TASK = (
     "the TTM window of net_income_ttm (impairments, gains or losses on selling businesses or investments, "
     "restructuring, litigation or settlement charges, one-off tax items or refunds), list each in "
     "normalisation.one_offs: its quoted amount as a formula (f8[\"919\"] * 1e6), whether it was a charge or a "
-    "gain, whether the amount is pre-tax or after tax, and the period it covers. Code takes them out of TTM net "
-    "income and returns each item after tax (o1, o2, ...), net income without them (n1), P/E without them (n2) "
-    "and their net effect on net income (n3), and the tax rate it applied to pre-tax items (n4); state n1 and n2 beside the reported figures, citing those ids, "
-    "rather than saying the items may flatter earnings. Code rejects an item whose period is not inside the TTM "
+    "gain, whether the amount is pre-tax or after tax, and the period it covers. List charges and gains alike: "
+    "every such item the quotes give inside the window, not only those that move P/E one way. When a quote "
+    "reconciles GAAP to adjusted earnings for a period inside the window, take the items from that "
+    "reconciliation, leaving out amortisation and other costs that recur every period. Code takes them out of "
+    "TTM net income and returns each item after tax (o1, o2, ...), net income without them (n1), P/E without "
+    "them (n2) and their net effect on net income (n3), and the tax rate it applied to pre-tax items (n4). "
+    "State n1 and n2 beside the reported figures, rather than saying the items may flatter earnings: you "
+    "cannot know their values, so write the id where the value goes ('P/E excluding the listed items (n2) "
+    "against 36.2x reported') and code prints the value beside it, as it does for any calculation whose "
+    "value you leave out. Call them earnings and P/E 'excluding the listed items', never underlying or "
+    "normalised; say which quoted one-offs you left in and why, and if every listed item is a charge, or "
+    "every one a gain, say the adjustment moves earnings one way only. Give a one-off that is not on the "
+    "list only with the period its quote gives. Code rejects an item whose period is not inside the TTM "
     "window: a fiscal-year amount fits only when that fiscal year is the TTM, so for a later TTM take the "
     "quarter or year-to-date amount. Give tax_rate as a quoted effective rate for the same window if there is "
     "one; otherwise code applies 21%, and the memo must call that rate an assumption, citing n4. Leave normalisation "
@@ -213,6 +222,19 @@ class Workstation:
 
         if self.verify and not any(f.blocking for f in memo_flags):
             memo, memo_flags = self._verify(state, memo, memo_flags, claims, check, repair)
+        # Code prints the values the drafter cited by id. The gate checks the result, and a
+        # memo it would fail more keeps the text as drafted.
+        shown = print_values(memo, request, claims, [*state.metrics, *state.calculations], state.context,
+                             state.documents)
+        if shown != memo:
+            before = {(f.code, f.ref) for f in memo_flags if f.blocking}
+            after = gates.check_memo(shown, request, claims, dropped, [*state.metrics, *state.calculations],
+                                     state.context, stage="values_printed", documents=state.documents)
+            if {(f.code, f.ref) for f in after if f.blocking} <= before:
+                state.write("orchestrator", "draft_memo", shown)
+            else:
+                state.log("orchestrator", "values_not_printed",
+                          flags=[f.model_dump(mode="json") for f in after if f.blocking])
         state.add_flags("gate", memo_flags)
         calls = getattr(self.llm, "calls", None)
         if calls and isinstance(calls[0], dict) and "usage" in calls[0]:

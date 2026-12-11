@@ -6,12 +6,13 @@ flags that concern it. A blocking flag removes "approve".
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from . import gates
-from .schemas import Claim, ContextItem, Flag, Metric, Request
+from .schemas import Claim, ContextItem, Document, DraftMemo, Flag, Metric, Request
 from .state import WorkflowState
 
 Action = Literal["approve_for_internal_use", "request_revision", "escalate", "reject"]
@@ -74,6 +75,63 @@ def _view(c: Claim, state: WorkflowState, traced: list[gates.Traced]) -> ClaimVi
                             found_by_code=e in added))
     return ClaimView(id=c.id, text=c.text, role=c.role, stance=c.stance, quotes=quotes,
                      unquoted=gates.unquoted_stated(traced, c))
+
+
+def show_value(value: float, unit: str | None) -> str:
+    """A value as a memo writes it: $6.58B, 26.1x, 77.6%."""
+    if unit == "usd":
+        sign, v = ("-" if value < 0 else ""), abs(value)
+        for scale, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M")):
+            if v >= scale:
+                n = v / scale
+                return f"{sign}${n:.{2 if n < 10 else 1 if n < 100 else 0}f}{suffix}"
+        return f"{sign}${v:,.0f}"
+    if unit == "pct":
+        n = value * 100
+        return f"{n:.{2 if abs(n) < 1 else 1}f}%"
+    if unit == "x":
+        return f"{value:.{2 if abs(value) < 10 else 1}f}x"
+    if unit == "days":
+        return f"{value:,.0f} days"
+    if unit == "count":
+        return f"{value:,.0f}"
+    return f"{value:.2f}"
+
+
+def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
+                 context: list[ContextItem], documents: dict[str, Document] | None = None) -> DraftMemo:
+    """The memo with each computed value printed beside its id, where the prose names the id
+    and its sentence states no figure that traces to it ("P/E excluding the listed items
+    (n2 = 26.1x)").
+
+    The drafter writes before code computes calculations and normalised earnings, so it can
+    cite n2 but cannot know its value; reviewers of the normalised set asked for the values
+    in four memos. Only calculations (c..) and normalised figures (o.., n..) are printed:
+    the drafter sees every other metric's value. The figure must be in the id's sentence,
+    since a figure elsewhere can match the value by chance (CL's "up 0.2 points" of
+    toothpaste share and its Hill's profit share of 20.6%)."""
+    m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
+    doc_ints = gates.doc_integers(documents)
+    paragraphs = []
+    for p in memo.paragraphs:
+        traced = gates.trace_numbers(p, request, claims, m_by_id, c_by_id, doc_ints)
+        text, inserts = p.text, []
+        for mid in p.metric_ids:
+            m = m_by_id.get(mid)
+            if m is None or m.value is None or not m.snapshot_id.startswith("calc:"):
+                continue
+            at = re.search(rf"(?<![\w\[\"]){re.escape(mid)}(?![\w\]\[\"=]| =)", text)
+            if at is None:
+                continue
+            lo, hi = text.rfind(". ", 0, at.start()) + 1, text.find(". ", at.end())
+            hi = len(text) if hi < 0 else hi
+            if any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced):
+                continue
+            inserts.append((at.end(), f" = {show_value(m.value, m.unit)}"))
+        for pos, s in sorted(inserts, reverse=True):
+            text = text[:pos] + s + text[pos:]
+        paragraphs.append(p if text == p.text else p.model_copy(update={"text": text}))
+    return memo.model_copy(update={"paragraphs": paragraphs})
 
 
 def build_packet(state: WorkflowState, claims: dict[str, Claim], dropped: dict[str, str]) -> ReviewPacket:

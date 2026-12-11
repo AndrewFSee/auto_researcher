@@ -12,6 +12,8 @@ tax, and the period it covers. Code:
   filing it is quoted from can report that period (a 10-Q covers at most nine months);
 * taxes a pre-tax amount at the quoted rate the draft gives, or at 21%, the US statutory
   rate, which the memo must call an assumption;
+* flags a list of one kind, all charges or all gains (advisory: the list may be complete,
+  but the memo should say the adjustment moves earnings one way only);
 * returns the after-tax items (o1, o2, ...), net income without them (n1), the P/E
   without them (n2) and their net effect on net income (n3, positive when they raised
   it) and, when an item was pre-tax, the tax rate applied (n4), as metrics the paragraphs
@@ -114,18 +116,29 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
 
     net = sum(v for _, v in effects)
     ids = [i for i, _ in effects]
-    names = ", ".join(ids)
+    names = label = ", ".join(ids)
+    # A list of one kind (all charges or all gains) moves P/E one way: in the normalised set,
+    # SYK removed a gain and kept the half-year's charges, and its P/E moved the wrong way.
+    kinds = {"gain" if v > 0 else "charge" for _, v in effects}
+    if len(kinds) == 1:
+        kind = kinds.pop()
+        other = "gains" if kind == "charge" else "charges"
+        label = f"{names}; {kind}s only"
+        flags.append(Flag(code="one_sided_one_offs", ref="normalisation", stage=stage,
+                          message=f"every one-off listed ({', '.join(ids)}) is a {kind}, so n1 and n2 take out "
+                                  f"{kind}s only; any {other} in the same window stay in the earnings. The memo "
+                                  "should say so, and name what it left in."))
     clean = ni.value - net
-    out.append(_metric("n1", f"net income TTM excluding one-offs ({names})", clean, "usd", ni, [ni.id, *ids],
+    out.append(_metric("n1", f"net income TTM excluding the listed one-offs ({label})", clean, "usd", ni, [ni.id, *ids],
                        f"TTM net income without {names}: their after-tax amounts are added back (charges) or "
                        f"taken off (gains). Pre-tax items taxed at {rate_note}.",
                        ni.id + "".join(f" {'+' if v < 0 else '-'} {i}" for i, v in effects)))
     if pe is not None and pe.value is not None and clean > 0:
-        out.append(_metric("n2", f"P/E TTM excluding one-offs ({names})", pe.value * ni.value / clean, "x", ni,
+        out.append(_metric("n2", f"P/E TTM excluding the listed one-offs ({label})", pe.value * ni.value / clean, "x", ni,
                            [pe.id, ni.id, "n1"],
                            "Market cap / TTM net income without the one-offs (n1): the same market cap as pe_ttm.",
                            f"{pe.id} * {ni.id} / n1"))
-    out.append(_metric("n3", f"net effect of one-offs ({names}) on TTM net income", net, "usd", ni, ids,
+    out.append(_metric("n3", f"net effect of the listed one-offs ({label}) on TTM net income", net, "usd", ni, ids,
                        "Positive: the one-offs raised reported net income, so reported P/E is lower than without "
                        "them. Negative: they lowered it, so reported P/E is higher.",
                        "".join(f" {'-' if v < 0 else '+'} {i}" for i, v in effects).lstrip(" +")))

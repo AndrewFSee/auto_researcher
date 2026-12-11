@@ -756,7 +756,7 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      new kind of error, so it ends the fresh sets: the pooled 464 paragraphs are the
      baseline, and a fresh set is run only for a change meant to move the rate.
 
-   **Normalised earnings** (built 2026-12-08, not yet run). In sets 5 and 6, 13 of 20
+   **Normalised earnings** (built 2026-12-08; run and marked, see below). In sets 5 and 6, 13 of 20
    reviews asked for the same addition: take the impairment, divestiture gain or
    restructuring charge out of earnings and show the P/E without it. The memos named the
    items and said they "may flatter" the multiple, without the sum. Only 3 of the 20
@@ -787,6 +787,51 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
    - PH failed: its $9M divestiture gain is the cell "(9)", and the calculator, unlike the
      gate since 8c71679, did not read small cells. The calculator now reads quotes as the
      gate does, and accepts "(9)" as 9. PH was rerun alone ($0.06) and passes.
+   - Marked blind 2026-12-11 by 9 model reviewers. No note mentions the verifier, and
+     7 verifier-flagged paragraphs drew no vote. The result is no gain in usefulness:
+     useful 0 of 10 (set 6: 2), not right 27 of 115 (set 6: 10 of 117), 5 wrong (set
+     6: 2).
+   - The not-right rates are not comparable. This time the chair marked paragraphs
+     over on minority flags, some from a single reviewer, and checked facts outside the
+     memo (company releases, McKesson's filings). In set 6 most minority flags stayed
+     right. Reviewer votes are the fairer measure: 128 against about 88 in set 6. About
+     48 of the 128 fall on paragraphs about one-offs (about 8 in set 6); the other 80
+     are level with set 6.
+   - The arithmetic held in every memo (CL 26.1x, INTU 19.0x, LOW 16.7x, CTAS, PH). The
+     faults are in choosing the items:
+     - One-sided: SYK removes its $133M tariff gain and keeps the half-year's charges, so
+       31.3x moves the wrong way (from SYK's own reconciliation, about 21x on adjusted
+       EPS). PH removes gains only.
+     - Incomplete: MCK leaves out a $410M after-tax gain from selling Norway (outside the
+       evidence; about 27.3x, not 24.9x). CL leaves H1 restructuring in (about 24.5x).
+     - Prose about items not on the list goes unchecked: MCK calls fiscal 2025 items
+       fiscal 2026 (three wrongs: p2, p3, p10).
+   - New finding: the memos do not print n1 and n2, because the drafter writes before
+     code computes them ("net income excluding the refund (n1) is below..."). The same
+     holds for some calculations ("share: c1"). Reviewers asked for the values in four
+     memos.
+   - The verifier flagged 18 paragraphs and caught 9 of the 27.
+   - Fixes:
+     - Code prints computed values. Where a paragraph names a calculation or normalised
+       figure (c.., o.., n..) and no figure in that sentence traces to it, code writes
+       the value beside the id ("(n2 = 26.1x)", `packet.print_values`). This runs last,
+       after the verifier. The gate checks the result, and a memo it would fail more
+       keeps the drafted text. The figure must be in the id's own sentence: in CL, "up
+       0.2 points" of toothpaste share matched the 20.6% profit share by value. Replayed
+       on the normalised set, it prints 33 values, including all 29 the chair listed as
+       missing, with no new blocks. Sets 4 to 6 needed 4, 0 and 1, so citing by id
+       arrived with the one-offs prompt ("state n1 and n2 ..., citing those ids"). The
+       prompt now says to write the id where a value it cannot know goes.
+     - Prompt: list charges and gains alike. Where a quote reconciles GAAP to adjusted
+       earnings inside the window, take that reconciliation's items, except costs that
+       recur every period. Call n1 and n2 "excluding the listed items", never underlying
+       or normalised. Say which quoted one-offs stay in, and say when the list moves
+       earnings one way only. Give a one-off that is not on the list only with its
+       quoted period.
+     - A list of one kind (all charges or all gains) gets the advisory flag
+       `one_sided_one_offs`, and the names of n1 to n3 say "charges only" or "gains
+       only". It does not block, because a list of one kind may be complete (CL's single
+       impairment was what set 6's reviewers asked for).
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
