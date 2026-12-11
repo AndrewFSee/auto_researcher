@@ -832,6 +832,20 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        `one_sided_one_offs`, and the names of n1 to n3 say "charges only" or "gains
        only". It does not block, because a list of one kind may be complete (CL's single
        impairment was what set 6's reviewers asked for).
+   - Second pass, run 2026-12-11 on the seven memos that listed one-offs
+     (`pilots/2026-10-15_7_norm7.json`, $2.20). All pass their gates.
+     - Every memo now says what it took out, what it left in and why, and whether the
+       list runs one way.
+     - Only SYK's list changed: it adds the impairments in both half-years beside the
+       tariff gain, giving 30.7x, not 31.3x. The other lists are the same items. Four are
+       of one kind and carry the flag (CL, PH, LOW, CTAS). MCK's Norway gain is still
+       missing, because no quote gives it.
+     - MCK's repair dropped n1 to n4 from its paragraph's list while the prose still
+       named them, so nothing was printed. Code now cites and prints a computed id the
+       prose names. MCK was rerun from the cache at no cost and prints them.
+     - Blind page to mark: https://claude.ai/artifact/Dquq6Fz1wxXGD2E6TcgyvD. The
+       comparison is the same seven memos in the normalised set: 0 useful, 22 of 80
+       paragraphs not right, 104 reviewer votes.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

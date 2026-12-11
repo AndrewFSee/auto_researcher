@@ -836,6 +836,11 @@ def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
         "compares with 20.0x reported (m11).",
         "The P/E excluding the listed items is 17.7x (n2).", "Reported P/E is m11.",
         "Elsewhere 77.6% is a match by chance. OPHC had the share in c1 = 77.6%."]
+    # An id the prose names but the paragraph left off its list is cited and printed.
+    memo = DraftMemo.model_validate(draft([para("s", "Net income excluding the listed items is n2.", [], [])]))
+    shown = print_values(memo, req, {}, [calc, n2, PE], [])
+    assert shown.paragraphs[0].text == "Net income excluding the listed items is n2 = 17.7x."
+    assert shown.paragraphs[0].metric_ids == ["n2"]
     # The printed values trace to their ids, so the number gate passes the memo as shown.
     assert check_memo(shown, req, {}, {}, [calc, n2, PE], []) == []
 

@@ -98,6 +98,9 @@ def show_value(value: float, unit: str | None) -> str:
     return f"{value:.2f}"
 
 
+_ID = re.compile(r"(?<![\w\[\"])([cno]\d+)(?![\w\]\[\"])")
+
+
 def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
                  context: list[ContextItem], documents: dict[str, Document] | None = None) -> DraftMemo:
     """The memo with each computed value printed beside its id, where the prose names the id
@@ -114,6 +117,12 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
     doc_ints = gates.doc_integers(documents)
     paragraphs = []
     for p in memo.paragraphs:
+        # A computed id the prose names is cited, even if the paragraph's list left it out:
+        # MCK's repair dropped n1 to n4 from the list and kept "net income ... is n1".
+        named = [x for x in _ID.findall(p.text) if x in m_by_id and x not in p.metric_ids
+                 and m_by_id[x].snapshot_id.startswith("calc:")]
+        if named:
+            p = p.model_copy(update={"metric_ids": [*p.metric_ids, *dict.fromkeys(named)]})
         traced = gates.trace_numbers(p, request, claims, m_by_id, c_by_id, doc_ints)
         text, inserts = p.text, []
         for mid in p.metric_ids:
