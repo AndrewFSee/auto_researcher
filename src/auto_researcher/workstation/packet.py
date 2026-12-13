@@ -101,6 +101,11 @@ def show_value(value: float, unit: str | None) -> str:
 
 _ID = re.compile(r"(?<![\w\[\"])([cno]\d+)(?![\w\]\[\"])")
 _DIFFERENCE = re.compile(r"\s*([cm]\d+)\s*-\s*([cm]\d+)\s*")
+# A word after which a bracketed id stands for the value itself ("revenue grew (c2) from",
+# "the tax rate applied is (n4), the 21% rate"), not a note on a figure before it.
+_LINK = re.compile(r"\b(?:is|are|was|were|be|been|or|to|of|at|by|from|against|than|about|gives?|grew|rose|"
+                   r"fell|together|brings?|would|equals?|reach(?:es|ed)?|totall?(?:ed|ing)?|as|approximately|"
+                   r"roughly|nearly|around)\s+$")
 
 
 def show_computed(m: Metric, m_by_id: dict[str, Metric]) -> str:
@@ -120,16 +125,19 @@ def show_computed(m: Metric, m_by_id: dict[str, Metric]) -> str:
 
 def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
                  context: list[ContextItem], documents: dict[str, Document] | None = None) -> DraftMemo:
-    """The memo with each computed value printed beside its id, where the prose names the id
-    and its sentence states no figure that traces to it ("P/E excluding the listed items
-    (n2 = 26.1x)").
+    """The memo with each computed id in the prose replaced by its value, or dropped where
+    its sentence already states a figure that traces to it: "the P/E excluding the listed
+    items is n2" reads "... is 26.1x", and "17.7x (n2)" reads "17.7x". The ids stay on the
+    paragraph's list, so its evidence still shows them.
 
     The drafter writes before code computes calculations and normalised earnings, so it can
     cite n2 but cannot know its value; reviewers of the normalised set asked for the values
-    in four memos. Only calculations (c..) and normalised figures (o.., n..) are printed:
-    the drafter sees every other metric's value. The figure must be in the id's sentence,
-    since a figure elsewhere can match the value by chance (CL's "up 0.2 points" of
-    toothpaste share and its Hill's profit share of 20.6%)."""
+    in four memos, and reviewers of the second pass asked for the codes (c1, n1) to come
+    out of the prose. Only calculations (c..) and normalised figures (o.., n..) are
+    handled: the drafter sees every other metric's value, and their ids read as citations.
+    The figure must be in the id's sentence, since a figure elsewhere can match the value
+    by chance (CL's "up 0.2 points" of toothpaste share and its Hill's profit share of
+    20.6%)."""
     m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
     doc_ints = gates.doc_integers(documents)
     paragraphs = []
@@ -141,21 +149,30 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
         if named:
             p = p.model_copy(update={"metric_ids": [*p.metric_ids, *dict.fromkeys(named)]})
         traced = gates.trace_numbers(p, request, claims, m_by_id, c_by_id, doc_ints)
-        text, inserts = p.text, []
-        for mid in p.metric_ids:
+        text, edits = p.text, []
+        for at in _ID.finditer(text):
+            mid, (s, e) = at.group(1), at.span()
             m = m_by_id.get(mid)
-            if m is None or m.value is None or not m.snapshot_id.startswith("calc:"):
+            if m is None or m.value is None or not m.snapshot_id.startswith("calc:") or mid not in p.metric_ids:
                 continue
-            at = re.search(rf"(?<![\w\[\"]){re.escape(mid)}(?![\w\]\[\"=]| =)", text)
-            if at is None:
-                continue
-            lo, hi = text.rfind(". ", 0, at.start()) + 1, text.find(". ", at.end())
+            lo, hi = text.rfind(". ", 0, s) + 1, text.find(". ", e)
             hi = len(text) if hi < 0 else hi
-            if any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced):
-                continue
-            inserts.append((at.end(), f" = {show_computed(m, m_by_id)}"))
-        for pos, s in sorted(inserts, reverse=True):
-            text = text[:pos] + s + text[pos:]
+            stated = any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced)
+            wrapped = text[s - 1:s] == "(" and text[e:e + 1] == ")"
+            if text.startswith(" = ", e):                       # "n2 = 17.7x": the figure stays
+                edits.append((s, e + 3, ""))
+            elif wrapped and _LINK.search(text, 0, s - 1):      # "grew (c2) from", "is (n1),"
+                edits.append((s - 1, e + 1, show_computed(m, m_by_id)))
+            elif stated and text[s - 1:s] == "(" and text[e:e + 1] == ")":
+                edits.append((s - 1 - (text[s - 2:s - 1] == " "), e + 1, ""))     # "17.7x (n2)"
+            elif stated and text[s - 2:s] == ", " and text[e:e + 1] == ")":
+                edits.append((s - 2, e, ""))                     # "(0.16, c5)"
+            elif stated and text[s - 1:s] == "(" and text.startswith(", ", e):
+                edits.append((s, e + 2, ""))                     # "(c5, from the 10-K)"
+            else:
+                edits.append((s, e, show_computed(m, m_by_id)))
+        for s, e, new in sorted(edits, reverse=True):
+            text = text[:s] + new + text[e:]
         paragraphs.append(p if text == p.text else p.model_copy(update={"text": text}))
     return memo.model_copy(update={"paragraphs": paragraphs})
 

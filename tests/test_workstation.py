@@ -814,7 +814,7 @@ def test_a_list_of_charges_only_or_gains_only_is_named_and_flagged_but_does_not_
     assert flags == [] and "only" not in got["n2"].name
 
 
-def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
+def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
     from auto_researcher.workstation.packet import print_values, show_value
     from auto_researcher.workstation.gates import check_memo
     from auto_researcher.workstation.schemas import DraftMemo
@@ -827,19 +827,22 @@ def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
     memo = DraftMemo.model_validate(draft([
         para("s", "OPHC had most of net sales (share: c1), and the P/E excluding the listed items (n2) compares "
                   "with 20.0x reported (m11).", [], ["c1", "n2", "m11"]),
-        para("s", "The P/E excluding the listed items is 17.7x (n2).", [], ["n2"]),   # already printed
+        para("s", "The P/E excluding the listed items is 17.7x (n2).", [], ["n2"]),   # already stated: id dropped
         para("s", "Reported P/E is m11.", [], ["m11"]),                                # not computed: the drafter sees it
-        para("s", "Elsewhere 77.6% is a match by chance. OPHC had the share in c1.", [], ["c1"])]))  # another sentence
+        para("s", "Elsewhere 77.6% is a match by chance. OPHC had the share in c1.", [], ["c1"]),  # another sentence
+        para("s", "The P/E is 17.7x (0.5, n2), and the share grew (c1) from 70%.", [], ["n2", "c1"])]))
     shown = print_values(memo, req, {}, [calc, n2, PE], [])
     assert [p.text for p in shown.paragraphs] == [
-        "OPHC had most of net sales (share: c1 = 77.6%), and the P/E excluding the listed items (n2 = 17.7x) "
+        "OPHC had most of net sales (share: 77.6%), and the P/E excluding the listed items (17.7x) "
         "compares with 20.0x reported (m11).",
-        "The P/E excluding the listed items is 17.7x (n2).", "Reported P/E is m11.",
-        "Elsewhere 77.6% is a match by chance. OPHC had the share in c1 = 77.6%."]
-    # An id the prose names but the paragraph left off its list is cited and printed.
+        "The P/E excluding the listed items is 17.7x.", "Reported P/E is m11.",
+        "Elsewhere 77.6% is a match by chance. OPHC had the share in 77.6%.",
+        "The P/E is 17.7x (0.5), and the share grew 77.6% from 70%."]
+    assert [p.metric_ids for p in shown.paragraphs][1] == ["n2"]   # the evidence still lists it
+    # An id the prose names but the paragraph left off its list is cited, and its value shown.
     memo = DraftMemo.model_validate(draft([para("s", "Net income excluding the listed items is n2.", [], [])]))
     shown = print_values(memo, req, {}, [calc, n2, PE], [])
-    assert shown.paragraphs[0].text == "Net income excluding the listed items is n2 = 17.7x."
+    assert shown.paragraphs[0].text == "Net income excluding the listed items is 17.7x."
     assert shown.paragraphs[0].metric_ids == ["n2"]
     # The printed values trace to their ids, so the number gate passes the memo as shown.
     assert check_memo(shown, req, {}, {}, [calc, n2, PE], []) == []
@@ -854,8 +857,8 @@ def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
     memo = DraftMemo.model_validate(draft([para("s", "Operating margin was 27.4% (change c2). The EPS gap is c7. "
                                                      "Payouts were c8 of free cash flow.", [], ["c2", "c7", "c8"])]))
     shown = print_values(memo, req, {}, [*margins, change, gap, payout], [])
-    assert shown.paragraphs[0].text == ("Operating margin was 27.4% (change c2 = +1.3 points). The EPS gap is "
-                                        "c7 = $5.23. Payouts were c8 = 0.78 of free cash flow.")
+    assert shown.paragraphs[0].text == ("Operating margin was 27.4% (change +1.3 points). The EPS gap is "
+                                        "$5.23. Payouts were 0.78 of free cash flow.")
     assert check_memo(shown, req, {}, {}, [*margins, change, gap, payout], []) == []
 
 
@@ -871,10 +874,10 @@ def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():
     packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
                            drafts=[good])
     assert codes(packet) == ["one_sided_one_offs"]
-    assert packet.paragraphs[-1].text == ("Excluding the listed items, the P/E is n2 = 17.7x against 20.0x reported "
-                                          "(m11); the only item is a charge, taxed at an assumed rate (n4 = 21.0%).")
+    assert packet.paragraphs[-1].text == ("Excluding the listed items, the P/E is 17.7x against 20.0x reported "
+                                          "(m11); the only item is a charge, taxed at an assumed rate (21.0%).")
     assert state.drafts[-1].paragraphs[-1].text == packet.paragraphs[-1].text   # the review page traces this text
-    assert "n2 = 17.7x" in to_markdown(packet)
+    assert "P/E is 17.7x against" in to_markdown(packet)
 
 
 def test_the_calculator_reads_a_tables_small_and_bracketed_cells():

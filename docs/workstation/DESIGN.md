@@ -864,7 +864,12 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      - The drafting errors were SYK's credit-stress date ("late in 2020"; it switched on
        23 March 2020) and SYK's claim that impairments were among the three largest
        adjustments.
-     - Reviewers asked for the ids (c1, n1) to come out of the prose.
+     - Reviewers asked for the ids (c1, n1) to come out of the prose. Done: code puts a
+       computed value in place of its id ("P/E excluding the listed items is 40.8x"),
+       or drops the id where its sentence already states the value. The id stays on
+       the paragraph's list, so its evidence still shows it. Source ids such as (m7)
+       and (f2) stay as citations. Replayed on the seven memos, no computed id is left
+       and there are no new blocking flags.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
