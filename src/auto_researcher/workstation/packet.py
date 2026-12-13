@@ -85,7 +85,8 @@ def show_value(value: float, unit: str | None) -> str:
             if v >= scale:
                 n = v / scale
                 return f"{sign}${n:.{2 if n < 10 else 1 if n < 100 else 0}f}{suffix}"
-        return f"{sign}${v:,.0f}"
+        # Per-share amounts keep their cents: SYK's EPS gaps of $5.23 and $1.06 printed "$5".
+        return f"{sign}${v:,.{2 if v < 1000 else 0}f}"
     if unit == "pct":
         n = value * 100
         return f"{n:.{2 if abs(n) < 1 else 1}f}%"
@@ -99,6 +100,22 @@ def show_value(value: float, unit: str | None) -> str:
 
 
 _ID = re.compile(r"(?<![\w\[\"])([cno]\d+)(?![\w\]\[\"])")
+_DIFFERENCE = re.compile(r"\s*([cm]\d+)\s*-\s*([cm]\d+)\s*")
+
+
+def show_computed(m: Metric, m_by_id: dict[str, Metric]) -> str:
+    """A calculation's value as a memo writes it. The difference of two percentages
+    or fractions (margins are kept as fractions, unit ratio) is a change in points:
+    "+1.3 points", not "0.01", which is how six margin changes printed in the second
+    normalised set and were marked wrong."""
+    assert m.value is not None
+    d = _DIFFERENCE.fullmatch(m.source.removeprefix("calculation: "))
+    if d and m.unit in ("pct", "ratio") and all(
+            (x := m_by_id.get(i)) is not None and x.unit in ("pct", "ratio") and x.value is not None
+            and abs(x.value) <= 1.5 for i in d.groups()):
+        n = m.value * 100
+        return f"{n:+.{2 if abs(n) < 1 else 1}f} points"
+    return show_value(m.value, m.unit)
 
 
 def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
@@ -136,7 +153,7 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
             hi = len(text) if hi < 0 else hi
             if any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced):
                 continue
-            inserts.append((at.end(), f" = {show_value(m.value, m.unit)}"))
+            inserts.append((at.end(), f" = {show_computed(m, m_by_id)}"))
         for pos, s in sorted(inserts, reverse=True):
             text = text[:pos] + s + text[pos:]
         paragraphs.append(p if text == p.text else p.model_copy(update={"text": text}))

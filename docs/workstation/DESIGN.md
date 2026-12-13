@@ -846,6 +846,25 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      - Blind page to mark: https://claude.ai/artifact/Dquq6Fz1wxXGD2E6TcgyvD. The
        comparison is the same seven memos in the normalised set: 0 useful, 22 of 80
        paragraphs not right, 104 reviewer votes.
+   - Second pass marked 2026-12-12 (`review/marks/2026-10-15_7_norm7`): 0 useful, 32 of
+     83 paragraphs not right (8 wrong, 23 over, 1 unsure). The marks came as a jury
+     draft with no vote counts, so votes cannot be compared.
+     - Six of the 8 wrongs were our printing, not the drafts. Margins are kept as
+       fractions (unit ratio), so a change of 1.3 points printed "0.01" (CL, CTAS, INTU,
+       LOW, MCK, SYK). Dollar amounts under $1M printed without cents (SYK's EPS gaps,
+       $5.23 and $1.06, as "$5" and "$1"). Fixed: the difference of two percentages or
+       fractions prints as points ("+1.3 points"), and amounts under $1,000 keep their
+       cents. Replayed on the seven memos, every margin change prints in points, with
+       no new blocking flags.
+     - Without the printing errors, about 26 of 83 are not right, against 22 of 80: no
+       gain. The one-off paragraphs barely moved: 2 of 10 not right (SYK over, MCK
+       unsure: a Rite Aid credit may sit inside the TTM), against 2 of 9. The extra
+       overs are elsewhere: unranked or unsupported risk rankings and links not in the
+       quotes. CL alone went from 2 to 7.
+     - The drafting errors were SYK's credit-stress date ("late in 2020"; it switched on
+       23 March 2020) and SYK's claim that impairments were among the three largest
+       adjustments.
+     - Reviewers asked for the ids (c1, n1) to come out of the prose.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

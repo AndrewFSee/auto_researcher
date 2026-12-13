@@ -843,6 +843,20 @@ def test_code_prints_a_computed_value_the_prose_cites_only_by_id():
     assert shown.paragraphs[0].metric_ids == ["n2"]
     # The printed values trace to their ids, so the number gate passes the memo as shown.
     assert check_memo(shown, req, {}, {}, [calc, n2, PE], []) == []
+    # A change in margin (fractions, unit ratio) is in points, not "0.01"; a per-share
+    # amount keeps its cents, not "$5". The second normalised set was marked wrong on both.
+    margins = [metric("m4", "operating_margin", 0.274, "ratio"), metric("m33", "operating_margin_1y_ago", 0.2611, "ratio")]
+    change = metric("c2", "change in TTM operating margin", 0.0129, "ratio").model_copy(
+        update={"snapshot_id": "calc:m4;m33", "source": "calculation: m4 - m33"})
+    gap = metric("c7", "GAAP to adjusted EPS gap", 5.23, "usd").model_copy(update={"snapshot_id": "calc:f1[5.23]"})
+    payout = metric("c8", "buybacks plus dividends over FCF", 0.78, "ratio").model_copy(
+        update={"snapshot_id": "calc:m18;m7", "source": "calculation: (m18 + m19) / m7"})
+    memo = DraftMemo.model_validate(draft([para("s", "Operating margin was 27.4% (change c2). The EPS gap is c7. "
+                                                     "Payouts were c8 of free cash flow.", [], ["c2", "c7", "c8"])]))
+    shown = print_values(memo, req, {}, [*margins, change, gap, payout], [])
+    assert shown.paragraphs[0].text == ("Operating margin was 27.4% (change c2 = +1.3 points). The EPS gap is "
+                                        "c7 = $5.23. Payouts were c8 = 0.78 of free cash flow.")
+    assert check_memo(shown, req, {}, {}, [*margins, change, gap, payout], []) == []
 
 
 def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():
