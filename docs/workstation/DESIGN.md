@@ -870,6 +870,27 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        the paragraph's list, so its evidence still shows it. Source ids such as (m7)
        and (f2) stay as citations. Replayed on the seven memos, no computed id is left
        and there are no new blocking flags.
+   - Third pass, run 2026-12-13 from the reply cache ($0; `pilots/2026-10-15_7_norm8.json`):
+     the same seven drafts as the second pass, shown with margin changes in points,
+     cents on small amounts and no computed ids. All pass their gates. Blind page to
+     mark: https://claude.ai/artifact/J6bEPmpdcJY9qu4Lmk3x4R. Compare with the second
+     pass: 32 of 83 not right, 8 wrong, 6 of them from printing.
+     - Marked 2026-12-13 by a jury of 3 (`review/marks/2026-10-15_7_norm8`): 0 useful, 27 of
+       83 not right (5 wrong, 22 over). Five of the six paragraphs marked wrong for
+       printing are now right; LOW p4 is over on its content. The 5 wrongs are all
+       drafting: SYK's credit-stress date, its reconciliation ranking and its tax
+       logic, CL's reading of Hill's private label, and MCK's "largest liability".
+     - The drafts are word for word the same, so the marks measure the markers too:
+       leaving out the six printing paragraphs, 17 of 77 paragraphs changed between
+       right and not right (22%). Differences of a few paragraphs between sets are
+       within marking noise.
+     - Seven of the 22 overs are one sentence, in every memo: "corporate borrowing is
+       cheap relative to history" from a low Baa spread. The jurors say the spread is
+       only the premium over Treasuries. The wording is ours: the spread-percentile
+       definition (`tools/hub.py`) and the drafting rules (`orchestrator.py`).
+       The second pass marked it over once. Reworded: a low percentile means credit
+       spreads are narrow, a small premium over Treasuries, not the cost of borrowing.
+       The drafting prompt changes, so the next run is not served from the cache.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
