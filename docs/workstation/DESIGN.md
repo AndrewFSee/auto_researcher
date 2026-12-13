@@ -914,6 +914,14 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        Printing fixed: after a word that gives the direction (fell, rose, by) the value
        is its size, and "times" after a multiple goes. Replayed on the third and
        fourth passes: 11 sentences change, no new blocking flags.
+       Pipeline wording: a drafting rule says to cite a source by its id in brackets and
+       never name the workstation's parts in the prose, and a blocking gate
+       (`pipeline_wording`, `gates.PIPELINE_WORDS`) sends a paragraph that does to repair.
+       It catches "Claim b6", "Calculation c1", "code taxes", "the claim reads/says",
+       "the bear claim", "per the claim", "claim summary" and "context items". An id in
+       brackets is a citation ("claims (b14)" are legal claims), and "the metric" or "a
+       reviewer should" read as plain English, so they pass. On the 190 saved runs it
+       flags 20 paragraphs in 19 runs, all genuine.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

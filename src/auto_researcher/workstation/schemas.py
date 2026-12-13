@@ -180,7 +180,7 @@ class MemoRepair(BaseModel):
 FlagCode = Literal["quote_not_found", "uncited_claim", "number_mismatch", "after_as_of", "stale_input",
                    "missing_input", "bear_case_dropped", "skill_not_stated", "possible_injection", "llm_lookahead",
                    "calculation_error", "unsupported_statement", "unquoted_figure", "one_off_rejected",
-                   "one_sided_one_offs"]
+                   "one_sided_one_offs", "pipeline_wording"]
 
 BLOCKING: dict[str, bool] = {
     "quote_not_found": False, "uncited_claim": True, "number_mismatch": True, "after_as_of": True,
@@ -190,6 +190,7 @@ BLOCKING: dict[str, bool] = {
     "unquoted_figure": False,         # the memo gate already blocks any use of the figure
     "one_off_rejected": True,         # earnings without it would be wrong: the repair fixes or drops it
     "one_sided_one_offs": False,      # all charges or all gains: the list may still be complete
+    "pipeline_wording": True,         # the prose names the workstation's parts: the repair rewrites it
 }
 
 

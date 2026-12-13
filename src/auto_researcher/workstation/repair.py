@@ -19,7 +19,8 @@ REPAIR_TASK = (
     "remove the figure. For a failed calculation, return a corrected one with the same id, or drop it and "
     "fix the paragraphs that cite it. For a rejected one-off, return the whole normalisation with the item "
     "corrected or removed, and fix the paragraphs that cite it or n1, n2, n3. For a bear-case claim the memo neither uses nor omits, add a paragraph "
-    "that uses it or list it in omitted_claims with a reason. Paragraphs no problem names stay as they are. "
+    "that uses it or list it in omitted_claims with a reason. For wording that names the workstation's parts, "
+    "rewrite the sentence to say what the source is. Paragraphs no problem names stay as they are. "
     "The memo's rules, which the fixed paragraphs must follow: "
 )   # the orchestrator appends the drafting task
 

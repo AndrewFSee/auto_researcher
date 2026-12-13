@@ -814,6 +814,22 @@ def test_a_list_of_charges_only_or_gains_only_is_named_and_flagged_but_does_not_
     assert flags == [] and "only" not in got["n2"].name
 
 
+def test_prose_that_names_the_workstations_parts_blocks_and_plain_english_does_not():
+    from auto_researcher.workstation.gates import check_memo
+    from auto_researcher.workstation.schemas import DraftMemo
+    req = Request(ticker="ACME", as_of=AS_OF, question="q")
+    memo = DraftMemo.model_validate(draft([
+        para("s", "Claim b6 ties these to the deal, and code taxes both at 21%.", [], ["m11"]),
+        para("s", "Two rows, which the claim reads as Instruments; the bear claim says more.", [], ["m11"]),
+        para("s", "None of these context items supports a view, per the claim summary.", [], ["m11"]),
+        # Legal claims with a citation, the metric, a reviewer and source code are plain English.
+        para("s", "Software faults could bring claims (b14). The metric (m11) leaves out leases; a reviewer "
+                  "should check it. Hackers reached source code repositories.", [], ["m11"])]))
+    flags = [f for f in check_memo(memo, req, {}, {}, [PE], []) if f.code == "pipeline_wording"]
+    assert [(f.ref, f.blocking) for f in flags] == [("p1", True), ("p2", True), ("p3", True)]
+    assert "'Claim b6'; 'code taxes'" in flags[0].message and "'the bear claim says'" in flags[1].message
+
+
 def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
     from auto_researcher.workstation.packet import print_values, show_value
     from auto_researcher.workstation.gates import check_memo

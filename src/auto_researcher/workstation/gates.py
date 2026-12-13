@@ -662,6 +662,20 @@ def trace_dates(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_i
 
 # -- the memo --------------------------------------------------------------------------
 
+# Prose that names the workstation's parts rather than the sources: "Claim b6 ties these to the
+# deal", "Code taxes both", "which the claim reads as", "the bear claim that", "metrics m1 and m2",
+# "context items". Reviewers of the fourth normalised pass marked it. An id in brackets is a
+# citation ("claims (b14)" are legal claims), and "the metric" or "a reviewer should" are not
+# caught: they read as plain English.
+PIPELINE_WORDS = re.compile(
+    r"\b(?:claim|calculation|metric|context item|quote)s?\s+[a-z]{1,2}\d+\b"
+    r"|\b(?:according to|per|in) the (?:bear |bull )?claim\b"
+    r"|\bthe (?:bear |bull )?claim(?: summary)? (?:reads|says|states|places|attributes|puts|gives|cites)\b"
+    r"|\bclaim summary\b|\bthe (?:bear|bull) claim\b"
+    r"|\bcode (?:tax|comput|print|tak|appl|add|remov|check|calculat|derive)\w*"
+    r"|\bcontext items?\b|\bthe (?:drafter|verifier)\b", re.I)
+
+
 def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], dropped: dict[str, str],
                metrics: list[Metric], context: list[ContextItem], stage: str = "memo",
                documents: dict[str, Document] | None = None) -> list[Flag]:
@@ -693,6 +707,12 @@ def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], drop
             elif item.is_forecast and not item.track_record:
                 flags.append(Flag(code="skill_not_stated", ref=ref, stage=stage,
                                   message=f"paragraph {i + 1} uses {item.name}, a forecast with no measured track record"))
+
+        words = list(dict.fromkeys(m.group(0) for m in PIPELINE_WORDS.finditer(p.text)))
+        if words:
+            flags.append(Flag(code="pipeline_wording", ref=ref, stage=stage, message=(
+                f"paragraph {i + 1} names the workstation's parts ({'; '.join(repr(w) for w in words)}): "
+                "say what the source is (the 10-Q says, our calculation) and cite its id in brackets")))
 
         # Every number must come from a cited metric, calculation or context item, or from
         # the verified quotes of a cited claim.
