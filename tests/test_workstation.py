@@ -860,6 +860,15 @@ def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
     assert shown.paragraphs[0].text == ("Operating margin was 27.4% (change +1.3 points). The EPS gap is "
                                         "$5.23. Payouts were 0.78 of free cash flow.")
     assert check_memo(shown, req, {}, {}, [*margins, change, gap, payout], []) == []
+    # Where the prose gives the direction, the value is its size ("fell -0.82 points" in the
+    # fourth pass), and "c4 times" does not print "1.04x times".
+    fall = change.model_copy(update={"value": -0.0082})
+    cover = metric("c4", "operating cash flow over net income", 1.0374, "x").model_copy(update={"snapshot_id": "calc:m6;m8"})
+    memo = DraftMemo.model_validate(draft([para("s", "Net margin fell c2, and fell by (c2) on the year. Cash flow was "
+                                                     "c4 times net income.", [], ["c2", "c4"])]))
+    shown = print_values(memo, req, {}, [*margins, fall, cover], [])
+    assert shown.paragraphs[0].text == ("Net margin fell 0.82 points, and fell by 0.82 points on the year. Cash flow "
+                                        "was 1.04x net income.")
 
 
 def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():

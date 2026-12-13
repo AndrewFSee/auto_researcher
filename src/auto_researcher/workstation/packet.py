@@ -106,21 +106,37 @@ _DIFFERENCE = re.compile(r"\s*([cm]\d+)\s*-\s*([cm]\d+)\s*")
 _LINK = re.compile(r"\b(?:is|are|was|were|be|been|or|to|of|at|by|from|against|than|about|gives?|grew|rose|"
                    r"fell|together|brings?|would|equals?|reach(?:es|ed)?|totall?(?:ed|ing)?|as|approximately|"
                    r"roughly|nearly|around)\s+$")
+# A word that gives the direction of a change, after which the value is its size: "net margin
+# fell c4" printed "fell -0.82 points" (PH) and "fell by c10" "fell by -$624M" (SYK).
+_MOVE = re.compile(r"\b(?:fell|rose|grew|declined|dropped|increased|decreased|widened|narrowed|gained|lost|"
+                   r"climbed|slipped|by)\s+\(?$")
 
 
-def show_computed(m: Metric, m_by_id: dict[str, Metric]) -> str:
+def show_computed(m: Metric, m_by_id: dict[str, Metric], size: bool = False) -> str:
     """A calculation's value as a memo writes it. The difference of two percentages
     or fractions (margins are kept as fractions, unit ratio) is a change in points:
     "+1.3 points", not "0.01", which is how six margin changes printed in the second
-    normalised set and were marked wrong."""
+    normalised set and were marked wrong. With ``size``, the prose gives the direction
+    ("fell"), so the value is printed without its sign."""
     assert m.value is not None
+    v = abs(m.value) if size else m.value
     d = _DIFFERENCE.fullmatch(m.source.removeprefix("calculation: "))
     if d and m.unit in ("pct", "ratio") and all(
             (x := m_by_id.get(i)) is not None and x.unit in ("pct", "ratio") and x.value is not None
             and abs(x.value) <= 1.5 for i in d.groups()):
-        n = m.value * 100
-        return f"{n:+.{2 if abs(n) < 1 else 1}f} points"
-    return show_value(m.value, m.unit)
+        n = v * 100
+        return f"{n:{'' if size else '+'}.{2 if abs(n) < 1 else 1}f} points"
+    return show_value(v, m.unit)
+
+
+def _put_value(m: Metric, m_by_id: dict[str, Metric], text: str, start: int, end: int) -> tuple[int, int, str]:
+    """The edit that puts ``m``'s value in place of text[start:end]. After a word that gives
+    the direction ("fell"), the value is its size; "c4 times net income" would print
+    "1.04x times" (CTAS, INTU, LOW, MCK in the fourth pass), so "times" goes."""
+    shown = show_computed(m, m_by_id, size=bool(_MOVE.search(text, 0, start)))
+    if shown.endswith("x") and text.startswith(" times", end):
+        end += len(" times")
+    return start, end, shown
 
 
 def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
@@ -162,7 +178,7 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
             if text.startswith(" = ", e):                       # "n2 = 17.7x": the figure stays
                 edits.append((s, e + 3, ""))
             elif wrapped and _LINK.search(text, 0, s - 1):      # "grew (c2) from", "is (n1),"
-                edits.append((s - 1, e + 1, show_computed(m, m_by_id)))
+                edits.append(_put_value(m, m_by_id, text, s - 1, e + 1))
             elif stated and text[s - 1:s] == "(" and text[e:e + 1] == ")":
                 edits.append((s - 1 - (text[s - 2:s - 1] == " "), e + 1, ""))     # "17.7x (n2)"
             elif stated and text[s - 2:s] == ", " and text[e:e + 1] == ")":
@@ -170,7 +186,7 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
             elif stated and text[s - 1:s] == "(" and text.startswith(", ", e):
                 edits.append((s, e + 2, ""))                     # "(c5, from the 10-K)"
             else:
-                edits.append((s, e, show_computed(m, m_by_id)))
+                edits.append(_put_value(m, m_by_id, text, s, e))
         for s, e, new in sorted(edits, reverse=True):
             text = text[:s] + new + text[e:]
         paragraphs.append(p if text == p.text else p.model_copy(update={"text": text}))

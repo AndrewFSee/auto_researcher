@@ -891,6 +891,29 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        The second pass marked it over once. Reworded: a low percentile means credit
        spreads are narrow, a small premium over Treasuries, not the cost of borrowing.
        The drafting prompt changes, so the next run is not served from the cache.
+   - Fourth pass, run 2026-12-13 with the reworded spread (`pilots/2026-10-15_7_norm9.json`,
+     $2.20): new drafts, all pass their gates, none says borrowing is cheap. Blind page
+     to mark: https://claude.ai/artifact/VvtrSYUuqnXyTrbXfUEY9g. Compare with the third
+     pass: 27 of 83 not right (5 wrong), keeping in mind that 22% of paragraphs
+     changed between right and not right on identical drafts.
+     - Marked 2026-12-13 by a jury of 3 (`review/marks/2026-10-15_7_norm9`): 0 useful, 19 of
+       81 not right (3 wrong, 16 over), against 27 of 83. Not fully blind: jurors cite
+       all six of the verifier's `unsupported_statement` flags, which are only in each
+       run's memo.md (2 of the 6 marked over). The chair also checked MCK against the
+       FY2025 10-K, outside the evidence.
+     - No paragraph says borrowing is cheap, and no over is about the spread. Two
+       overs generalise the credit-stress track record ("late in past episodes"); it
+       is measured on COVID only.
+     - Wrongs: MCK dates the $667M Canadian charge and the $206M Rite Aid credit to
+       FY2026; both are FY2025 (p4, p6; the quote gives no year, as in the first
+       normalised set). PH says a filing of 2026-08-21 is more than three months
+       before 2026-10-15 (it is 55 days).
+     - Our printing: "1.04x times" where the drafter wrote "c4 times" (CTAS, INTU,
+       LOW, MCK), and "fell -0.82 points" where it wrote "fell c4" (PH). Pipeline
+       words in the prose ("Claim b6", "Code taxes both", "the claim reads as").
+       Printing fixed: after a word that gives the direction (fell, rose, by) the value
+       is its size, and "times" after a multiple goes. Replayed on the third and
+       fourth passes: 11 sentences change, no new blocking flags.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
