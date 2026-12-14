@@ -5,7 +5,9 @@ verdict per paragraph and per memo that the reviewer marks on the published page
     python scripts/workstation_review.py data/workstation/pilots/2026-10-15_10.json
 
 Writes data/workstation/review/<pilot>.html from the template
-src/auto_researcher/workstation/review_template.html. The page stores its marks in the
+src/auto_researcher/workstation/review_template.html. With --blind-md it also writes each
+memo as markdown, without the verifier's flags, to data/workstation/review/blind/<pilot>/,
+for a reviewer that reads files: the run folder's memo.md carries those flags. The page stores its marks in the
 artifact's database (collection ``reviews``, one document per run), where Claude reads
 them back.
 """
@@ -23,6 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from auto_researcher.workstation import gates  # noqa: E402
 from auto_researcher.workstation.batch import BATCH_DISCOUNT  # noqa: E402
 from auto_researcher.workstation.claude import call_cost  # noqa: E402
+from auto_researcher.workstation.packet import ReviewPacket, to_markdown  # noqa: E402
 from auto_researcher.workstation.schemas import (  # noqa: E402
     BLOCKING, Claim, ContextItem, Document, DraftMemo, Evidence, Metric, Request, ResearchNotes)
 
@@ -107,10 +110,22 @@ def memo_data(row: dict, hide: frozenset[str] | set[str] = frozenset()) -> dict:
             "omitted": packet["omitted_claims"], "dropped": packet["dropped_claims"], "gaps": packet["gaps"]}
 
 
+def blind_markdown(row: dict, hide: frozenset[str] | set[str] = VERIFIER_FLAGS) -> str:
+    """A memo as memo.md shows it, without the flags in ``hide``, and with each paragraph
+    led by its number on the review page."""
+    packet = ReviewPacket.model_validate_json((RUNS / row["run"] / "packet.json").read_text(encoding="utf-8"))
+    packet = packet.model_copy(update={
+        "flags": [f for f in packet.flags if f.code not in hide],
+        "paragraphs": [p.model_copy(update={"text": f"**{p.ref}.** {p.text}"}) for p in packet.paragraphs]})
+    return to_markdown(packet)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
     ap.add_argument("pilot", type=Path)
     ap.add_argument("--blind", action="store_true", help="leave the verifier's advisory flags off the page")
+    ap.add_argument("--blind-md", action="store_true",
+                    help="also write each memo as markdown without the verifier's flags, for a reviewer that reads files")
     ap.add_argument("--title", default="Memo Review Desk", help="the page's title")
     ap.add_argument("--spent", type=float, help="total spent on the pilot's runs, if more than these memos cost")
     args = ap.parse_args()
@@ -127,6 +142,13 @@ def main() -> None:
     out.write_text(html, encoding="utf-8")
     print(f"{out} ({len(html) / 1e3:.0f} kB, {len(memos)} memos, "
           f"{sum(len(m['paragraphs']) for m in memos)} paragraphs)")
+    if args.blind_md:
+        folder = OUT / "blind" / args.pilot.stem
+        folder.mkdir(parents=True, exist_ok=True)
+        for r in pilot["memos"]:
+            if r.get("run"):
+                (folder / f"{r['ticker']}.md").write_text(blind_markdown(r), encoding="utf-8")
+        print(f"{folder} ({len(memos)} memos without the verifier's flags)")
 
 
 if __name__ == "__main__":
