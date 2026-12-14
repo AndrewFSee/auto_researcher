@@ -885,6 +885,18 @@ def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
     shown = print_values(memo, req, {}, [*margins, fall, cover], [])
     assert shown.paragraphs[0].text == ("Net margin fell 0.82 points, and fell by 0.82 points on the year. Cash flow "
                                         "was 1.04x net income.")
+    # Computed ids in square-bracket citations, as the fifth pass wrote them: one where the
+    # value belongs is printed, with the citation's source ids kept after it; one after a
+    # figure, a citation or a phrase is a note, dropped from its citation.
+    memo = DraftMemo.model_validate(draft([para("s", "Operating margin was 27.4% [m4, m33], a rise of [c2] in percentage "
+                                                     "points. Cash flow is still [c4] times net income, and the P/E is "
+                                                     "[n2, m11]. The P/E is 17.7x [m11, n2]. Payouts were 0.78 of free "
+                                                     "cash flow [f1][c8]. Margins rose faster than sales [c2].", [],
+                                                ["m4", "m33", "c2", "c4", "n2", "m11", "c8"])]))
+    shown = print_values(memo, req, {}, [*margins, change, cover, n2, PE, payout], [])
+    assert shown.paragraphs[0].text == ("Operating margin was 27.4% [m4, m33], a rise of +1.3 points. Cash flow is "
+                                        "still 1.04x net income, and the P/E is 17.7x [m11]. The P/E is 17.7x [m11]. "
+                                        "Payouts were 0.78 of free cash flow [f1]. Margins rose faster than sales.")
 
 
 def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():

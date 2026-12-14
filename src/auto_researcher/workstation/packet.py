@@ -7,6 +7,7 @@ flags that concern it. A blocking flag removes "approve".
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -106,6 +107,16 @@ _DIFFERENCE = re.compile(r"\s*([cm]\d+)\s*-\s*([cm]\d+)\s*")
 _LINK = re.compile(r"\b(?:is|are|was|were|be|been|or|to|of|at|by|from|against|than|about|gives?|grew|rose|"
                    r"fell|together|brings?|would|equals?|reach(?:es|ed)?|totall?(?:ed|ing)?|as|approximately|"
                    r"roughly|nearly|around)\s+$")
+# A citation in square brackets, "[c2]" or "[m14, c4]". Told to cite sources by id in
+# brackets, the drafter of the fifth pass bracketed computed ids too, as values ("a change
+# of [c2]") and as notes on its own figures ("4.4% [c3]"): 49 printed as bare tags.
+_CITE = re.compile(r"\[([^\[\]]+)\]")
+_COMPUTED = re.compile(r"[cno]\d+")
+# A word after which a bracketed computed id stands where its value belongs ("a change of
+# [c2]", "is [n2] against", "still [c6] times"). After anything else, a figure ("$3,655M
+# [c6]"), a citation ("[b8][c6]") or a phrase ("than of sales [c1]"), it is a note on the
+# sentence, and printing its value there broke the sentence (PH, SYK in the fifth pass).
+_SLOT = re.compile(_LINK.pattern.replace(r"around)\s+$", r"around|change|changed|still|took|takes|absorbed)\s+\(?$"))
 # A word that gives the direction of a change, after which the value is its size: "net margin
 # fell c4" printed "fell -0.82 points" (PH) and "fell by c10" "fell by -$624M" (SYK).
 _MOVE = re.compile(r"\b(?:fell|rose|grew|declined|dropped|increased|decreased|widened|narrowed|gained|lost|"
@@ -136,7 +147,34 @@ def _put_value(m: Metric, m_by_id: dict[str, Metric], text: str, start: int, end
     shown = show_computed(m, m_by_id, size=bool(_MOVE.search(text, 0, start)))
     if shown.endswith("x") and text.startswith(" times", end):
         end += len(" times")
+    if shown.endswith(" points") and text.startswith(" in percentage points", end):
+        end += len(" in percentage points")       # "a rise of [c1] in percentage points" (INTU)
     return start, end, shown
+
+
+def _cite_edits(text: str, computed: set[str], stated: Callable[[str, int, int], bool],
+                put: Callable[[str, int, int], tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    """The edits for computed ids inside square-bracket citations. An id the sentence states
+    as a figure is dropped from its citation, as is an id that follows a figure of the
+    drafter's; an id that stands where the value belongs ("a change of [c2]") is replaced by
+    the value, with the citation's other ids kept after it. A citation left empty goes."""
+    edits = []
+    for b in _CITE.finditer(text):
+        ids = [x.strip() for x in b.group(1).split(",")]
+        if not any(x in computed for x in ids):
+            continue
+        s, e = b.span()
+        keep = [x for x in ids if x not in computed]
+        value = [x for x in ids if x in computed and not stated(x, s, e)]
+        if value and _SLOT.search(text, 0, s):
+            vs, ve, shown = put(value[0], s, e)
+            rest = f" [{', '.join(keep)}]" if keep else ""
+            edits.append((vs, ve, shown + rest))
+        elif keep:
+            edits.append((s, e, f"[{', '.join(keep)}]"))
+        else:
+            edits.append((s - (text[s - 1:s] == " "), e, ""))
+    return edits
 
 
 def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], metrics: list[Metric],
@@ -160,20 +198,33 @@ def print_values(memo: DraftMemo, request: Request, claims: dict[str, Claim], me
     for p in memo.paragraphs:
         # A computed id the prose names is cited, even if the paragraph's list left it out:
         # MCK's repair dropped n1 to n4 from the list and kept "net income ... is n1".
-        named = [x for x in _ID.findall(p.text) if x in m_by_id and x not in p.metric_ids
+        in_cites = [x for b in _CITE.finditer(p.text) for x in _COMPUTED.findall(b.group(1))]
+        named = [x for x in [*_ID.findall(p.text), *in_cites] if x in m_by_id and x not in p.metric_ids
                  and m_by_id[x].snapshot_id.startswith("calc:")]
         if named:
             p = p.model_copy(update={"metric_ids": [*p.metric_ids, *dict.fromkeys(named)]})
         traced = gates.trace_numbers(p, request, claims, m_by_id, c_by_id, doc_ints)
         text, edits = p.text, []
-        for at in _ID.finditer(text):
-            mid, (s, e) = at.group(1), at.span()
-            m = m_by_id.get(mid)
-            if m is None or m.value is None or not m.snapshot_id.startswith("calc:") or mid not in p.metric_ids:
-                continue
+        computed = {x for x in p.metric_ids if (cm := m_by_id.get(x)) is not None and cm.value is not None
+                    and cm.snapshot_id.startswith("calc:")}
+
+        def says(mid: str, s: int, e: int, text: str = text, traced: list[gates.Traced] = traced) -> bool:
+            """The id's sentence states a figure that traces to it."""
             lo, hi = text.rfind(". ", 0, s) + 1, text.find(". ", e)
             hi = len(text) if hi < 0 else hi
-            stated = any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced)
+            return any(mid in t.sources and mid not in t.value_only and lo <= t.start < hi for t in traced)
+
+        def put(mid: str, s: int, e: int, text: str = text) -> tuple[int, int, str]:
+            return _put_value(m_by_id[mid], m_by_id, text, s, e)
+
+        edits += _cite_edits(text, computed, says, put)
+        cites = [b.span() for b in _CITE.finditer(text)]
+        for at in _ID.finditer(text):
+            mid, (s, e) = at.group(1), at.span()
+            if mid not in computed or any(a <= s < z for a, z in cites):
+                continue
+            m = m_by_id[mid]
+            stated = says(mid, s, e)
             wrapped = text[s - 1:s] == "(" and text[e:e + 1] == ")"
             if text.startswith(" = ", e):                       # "n2 = 17.7x": the figure stays
                 edits.append((s, e + 3, ""))

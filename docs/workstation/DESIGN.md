@@ -922,6 +922,34 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        brackets is a citation ("claims (b14)" are legal claims), and "the metric" or "a
        reviewer should" read as plain English, so they pass. On the 190 saved runs it
        flags 20 paragraphs in 19 runs, all genuine.
+   - Fifth pass, run 2026-12-13 with the pipeline-wording rule (`pilots/2026-10-15_7_norm10.json`,
+     $2.14): no pipeline words, no unbracketed computed ids, no blocking flags. Blind
+     page: https://claude.ai/artifact/YGVp5mGCztcSPuExFr79dm. The jury of earlier passes
+     had read each run's memo.md, which lists the verifier's flags, so
+     `scripts/workstation_review.py --blind-md` now writes the memos as markdown without
+     those flags, and this jury read those copies.
+     - Marked 2026-12-14 by a new jury (Claude Opus, Sonnet and Haiku plus GPT 6.3 Astra
+       Light, 2-2 ties broken by GPT 6.2 Sol; Gemini was run and left out after its
+       votes were seen) (`review/marks/2026-10-15_7_norm10`): 0 useful, 33 of 85 not right
+       (2 wrong). Not comparable on rate with the fourth pass, since the jury changed.
+       Paragraphs the verifier did not flag: 15 of 65 not right (23%), level with the
+       earlier passes (19-25%).
+     - The verifier, marked blind: 18 of its 20 flagged paragraphs not right, and 18 of
+       the 33 not right flagged. A high share of flagged paragraphs marked not right is
+       therefore not by itself a sign that a jury saw the flags.
+     - Wrongs: CL's organic growth does not add up (1.1% volume and 2.2% price is 3.3%,
+       not 2.9%), and CL leaves the $919M impairment in EBITDA (net debt/EBITDA about
+       1.4x, not 1.71x). MCK again dates the Canadian charge and Rite Aid credit to
+       FY2026 (p5; the chair counts it a factual error, recorded over).
+     - Our printing: told to cite sources by id in brackets, the drafter bracketed
+       computed ids too ("a change of [c2]", "4.4% [c3]"), which `print_values` skipped:
+       49 bare tags in six memos (none in the second to fourth passes). Fixed: a
+       bracketed computed id after a word where the value belongs (of, is, by, to,
+       still, change...) is replaced by its value, with the citation's source ids kept
+       after it; anywhere else (after a figure, a citation or a phrase) it is a note
+       and is dropped from its citation. Rerun from the cache as
+       `pilots/2026-10-15_7_norm11.json` ($0): drafts before printing identical, 29
+       paragraphs change, no computed id left in the prose, no new blocking flags.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
