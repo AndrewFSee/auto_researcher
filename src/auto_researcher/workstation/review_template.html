@@ -286,7 +286,8 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
     if (!m) return;
     const blocking = m.flags.filter(f => f.blocking);
     main.append(h("div", {class: "memohead"},
-      h("div", {class: "meta", text: `${m.ticker} · as of ${DATA.as_of} · run ${m.run} · ${m.drafts} draft${m.drafts === 1 ? "" : "s"} · $${m.cost.toFixed(2)} at batch prices`}),
+      h("div", {class: "meta", text: `${m.ticker} · as of ${DATA.as_of} · run ${m.run}` + (m.drafts == null ? ""
+        : ` · ${m.drafts} draft${m.drafts === 1 ? "" : "s"} · $${m.cost.toFixed(2)} at batch prices`)}),
       h("h2", {text: m.title}),
       m.flags.length ? h("div", {class: "flags"}, m.flags.map(f => h("span", {class: "flag" + (f.blocking ? " blocking" : ""), title: f.message, text: f.code + (f.ref ? " " + f.ref : "")})))
         : h("div", {class: "note", text: "No flags."}),
@@ -320,7 +321,8 @@ textarea { width: 100%; min-height: 38px; font: inherit; font-size: 13px; paddin
     renderIndex(); renderMemo(); window.scrollTo(0, 0);
   }
   window.addEventListener("hashchange", route);
-  $("#pilotMeta").textContent = `${memos.length} memos · as of ${DATA.as_of} · these memos cost $${DATA.cost.toFixed(2)}`
+  $("#pilotMeta").textContent = `${memos.length} memos · as of ${DATA.as_of}`
+    + (DATA.cost == null ? "" : ` · these memos cost $${DATA.cost.toFixed(2)}`)
     + (DATA.spent ? ` · $${DATA.spent.toFixed(2)} spent across the pilot's runs` : "");
   route();
 

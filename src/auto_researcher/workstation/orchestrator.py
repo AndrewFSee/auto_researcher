@@ -126,9 +126,9 @@ class Workstation:
         # repair=False, redrafted whole; max_redrafts bounds either.
         self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
         # verify: after the gates pass, the verifier's findings become advisory flags for the
-        # reviewer. verify_repair: its faults also go to one repair first. Off by default: on
-        # the fresh set it caught 2 of the reviewer's 10 problems and its one repair there made
-        # a paragraph wrong (docs/workstation/DESIGN.md).
+        # reviewer. verify_repair: its faults also go to one repair first. Off here, on in
+        # scripts/workstation.py since 2026-12-17: in a blind A/B the repaired paragraphs
+        # were marked not right 9 of 20 times against 18, none worse (docs/workstation/DESIGN.md).
         self.verify, self.verify_repair = verify, verify_repair
         # A length target for the memo (the draft is most of a memo's cost); None: no target.
         self.draft_task = DRAFT_TASK + (f" Keep the memo to about {paragraphs} paragraphs in all, including the "

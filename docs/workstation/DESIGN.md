@@ -405,7 +405,8 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
 
    The saved runs are unchanged. New runs pick up the fix.
 
-   **The verifier's repair is off by default** (2026-11-28). The verifier still reads
+   **The verifier's repair is off by default** (2026-11-28; on again in the scripts
+   since 2026-12-17, after the blind A/B of the normalised passes). The verifier still reads
    each memo that passes the gates, and its findings are advisory `unsupported_statement`
    flags for the reviewer, but the memo is no longer repaired from them
    (`Workstation(verify_repair=False)`; `--verify-repair` restores steps 2 to 4 above).
@@ -950,6 +951,24 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        and is dropped from its citation. Rerun from the cache as
        `pilots/2026-10-15_7_norm11.json` ($0): drafts before printing identical, 29
        paragraphs change, no computed id left in the prose, no new blocking flags.
+   - Verifier repair, A/B (2026-12-14 to 17). `pilots/2026-10-15_7_norm12.json` reruns the
+     fifth pass's drafts, as printed in norm11, with `--verify-repair` ($0.74): the repair changed exactly the
+     20 flagged paragraphs, none reverted, and the verifier still flags 8 of them. Both
+     versions went to a fixed jury of five (Claude Opus, Sonnet and Haiku, GPT 6.3 Astra,
+     GPT 6.2 Sol) as unlabelled pages, Version A and B (`workstation_review.py --mask`
+     leaves out draft counts and costs), read from flag-free copies.
+     - The 20 repaired paragraphs: 9 not right repaired, 18 unrepaired. No paragraph got
+       worse. CL's $919M impairment (p6) is still wrong after repair.
+     - The 65 identical paragraphs were not marked alike: 20 not right on the repaired
+       page, 30 on the other (14 differ, 12 of them harsher on the unrepaired page,
+       which was marked two days later). So the repair's effect is smaller than 18 to 9:
+       somewhere around 3 to 9 of 20 by the usual adjustments.
+     - The verifier's second look tells: of repaired paragraphs it still flags, 5 of 8
+       are not right; of those it cleared, 4 of 12.
+     - Repair is back on by default in `scripts/workstation.py` (`--no-verify-repair`
+       turns it off): about $0.10 a memo, and no paragraph got worse. The library's own
+       default (`Workstation(verify_repair=False)`) is unchanged. To size the gain, the
+       jury should mark both versions in one sitting, memo by memo in shuffled order.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

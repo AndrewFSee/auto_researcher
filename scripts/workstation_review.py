@@ -7,9 +7,11 @@ verdict per paragraph and per memo that the reviewer marks on the published page
 Writes data/workstation/review/<pilot>.html from the template
 src/auto_researcher/workstation/review_template.html. With --blind-md it also writes each
 memo as markdown, without the verifier's flags, to data/workstation/review/blind/<pilot>/,
-for a reviewer that reads files: the run folder's memo.md carries those flags. The page stores its marks in the
-artifact's database (collection ``reviews``, one document per run), where Claude reads
-them back.
+for a reviewer that reads files: the run folder's memo.md carries those flags. With
+--mask LABEL, the page and the copies are named LABEL and show no draft counts or costs,
+so a reviewer comparing two versions of the same memos cannot tell which was repaired.
+The page stores its marks in the artifact's database (collection ``reviews``, one
+document per run), where Claude reads them back.
 """
 
 from __future__ import annotations
@@ -126,6 +128,8 @@ def main() -> None:
     ap.add_argument("--blind", action="store_true", help="leave the verifier's advisory flags off the page")
     ap.add_argument("--blind-md", action="store_true",
                     help="also write each memo as markdown without the verifier's flags, for a reviewer that reads files")
+    ap.add_argument("--mask", metavar="LABEL",
+                    help="name the outputs LABEL and leave out draft counts and costs, to compare versions blind")
     ap.add_argument("--title", default="Memo Review Desk", help="the page's title")
     ap.add_argument("--spent", type=float, help="total spent on the pilot's runs, if more than these memos cost")
     args = ap.parse_args()
@@ -133,17 +137,20 @@ def main() -> None:
     hide = VERIFIER_FLAGS if args.blind else set()
     memos = [memo_data(r, hide) for r in pilot["memos"] if r.get("run")]
     cost = sum(m["cost"] for m in memos)
-    data = {"as_of": pilot["as_of"], "cost": round(cost, 2), "spent": args.spent, "memos": memos}
+    data: dict = {"as_of": pilot["as_of"], "cost": round(cost, 2), "spent": args.spent, "memos": memos}
+    if args.mask:
+        data.update(cost=None, spent=None, memos=[{**m, "drafts": None, "cost": None} for m in memos])
+    name = args.mask or args.pilot.stem
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     html = TEMPLATE.read_text(encoding="utf-8").replace("/*DATA*/", blob)
     html = html.replace("<title>Memo Review Desk</title>", f"<title>{args.title}</title>", 1)
     OUT.mkdir(parents=True, exist_ok=True)
-    out = OUT / f"{args.pilot.stem}.html"
+    out = OUT / f"{name}.html"
     out.write_text(html, encoding="utf-8")
     print(f"{out} ({len(html) / 1e3:.0f} kB, {len(memos)} memos, "
           f"{sum(len(m['paragraphs']) for m in memos)} paragraphs)")
     if args.blind_md:
-        folder = OUT / "blind" / args.pilot.stem
+        folder = OUT / "blind" / name
         folder.mkdir(parents=True, exist_ok=True)
         for r in pilot["memos"]:
             if r.get("run"):
