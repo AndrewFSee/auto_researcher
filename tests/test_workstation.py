@@ -91,14 +91,14 @@ def draft(paragraphs=GOOD, omitted=None):
 
 
 def run(docs=(MDA, RISKS, LATE), metrics=METRICS, context=(MACRO, BANDS), filing=FILING, bear=BEAR,
-        drafts=None, as_of=AS_OF, cutoff=None, max_redrafts=1, plan=PLAN, repairs=None):
+        drafts=None, as_of=AS_OF, cutoff=None, max_redrafts=1, plan=PLAN, repairs=None, valuation=False):
     replies = {"orchestrator_plan": plan, "filing_analyst": filing, "bear_analyst": bear,
                "orchestrator_draft": drafts or [draft()]}
     if repairs:
         replies["orchestrator_repair"] = repairs
     llm = ScriptedLLM(replies, training_cutoff=cutoff)
     ws = Workstation(llm, FixtureFilings(list(docs)), FixtureMetrics(list(metrics)), FixtureContext(list(context)),
-                     max_redrafts=max_redrafts, repair=bool(repairs))
+                     max_redrafts=max_redrafts, repair=bool(repairs), valuation=valuation)
     packet, state = ws.run(Request(ticker="ACME", as_of=as_of, question="Pre-investment memo: earnings quality, "
                                                                         "leverage, downside risks."))
     return packet, state, llm
@@ -925,3 +925,105 @@ def test_the_calculator_reads_a_tables_small_and_bracketed_cells():
     assert evaluate('f8["9"] + f8["253"]', {}, {}, claims)[0] == 262
     with pytest.raises(CalcError):              # prose counts are not amounts, here as in the gate
         evaluate('f1["9"]', {}, {}, claims)
+
+
+# -- valuation: what the price implies and the 12-month cases ------------------------------
+
+REV = metric("m20", "revenue_ttm", 4.2e9, "usd")
+NM = metric("m21", "net_margin", 0.145, "ratio")
+NM1 = metric("m22", "net_margin_1y_ago", 0.13, "ratio")
+PE1 = metric("m23", "pe_ttm_1y_ago", 16.0, "x")
+CAP = metric("m24", "market_cap", 12.2e9, "usd", as_of=AS_OF)
+VAL_METRICS = [*METRICS, NI, PE, REV, NM, NM1, PE1, CAP]
+CASES = [{"id": "k1", "name": "margins hold", "revenue_growth": "m1", "net_margin": "m21", "pe": "m11"},
+         {"id": "k2", "name": "margins slip back", "revenue_growth": "0.03", "net_margin": "m22", "pe": "m23"}]
+
+
+def _value(val, metrics=VAL_METRICS):
+    from auto_researcher.workstation.schemas import Valuation
+    from auto_researcher.workstation.valuation import value
+    return value(Valuation.model_validate(val), metrics, [], {})
+
+
+def test_code_computes_what_the_price_implies_and_each_case():
+    out, flags = _value({"reference_pe": "m23", "cases": CASES})
+    assert flags == []
+    v = {m.id: m.value for m in out}
+    assert v["v1"] == pytest.approx(12.2e9 / 16)                       # net income the price implies at 16x
+    assert v["v2"] == pytest.approx(12.2e9 / 16 / 610e6 - 1)           # +25% on TTM net income
+    assert v["v3"] == pytest.approx(12.2e9 / 16 / 4.2e9)               # an 18.2% net margin
+    assert v["v4"] == 16.0
+    assert v["k1e"] == pytest.approx(4.2e9 * 1.051 * 0.145)
+    assert v["k1r"] == pytest.approx(4.2e9 * 1.051 * 0.145 * 20 / 12.2e9 - 1)
+    assert v["k2r"] == pytest.approx(4.2e9 * 1.03 * 0.13 * 16 / 12.2e9 - 1)
+    by_id = {m.id: m for m in out}
+    assert "an assumption (0.03)" in by_id["k2g"].definition       # a constant is labelled as one
+    assert "from the evidence (m1)" in by_id["k1g"].definition
+    # Evidence moved by a constant of the drafter's is partly an assumption; a scale is not.
+    shaded = [CASES[0], {**CASES[1], "pe": "m11 * 0.8", "net_margin": "m22 * 100 / 100"}]
+    by_id = {m.id: m for m in _value({"reference_pe": "m23", "cases": shaded})[0]}
+    assert "partly an assumption (m11 * 0.8)" in by_id["k2x"].definition
+    assert "from the evidence (m22 * 100 / 100)" in by_id["k2m"].definition
+    assert all(m.snapshot_id.startswith("calc:") for m in out)     # printed and traced like calculations
+
+
+def test_a_valuation_that_cannot_be_computed_is_rejected():
+    def messages(val, metrics=VAL_METRICS):
+        out, flags = _value(val, metrics)
+        assert all(f.code == "valuation_rejected" and f.blocking for f in flags)
+        return [f.message for f in flags]
+    assert "bare constant" in messages({"reference_pe": "18", "cases": CASES})[0]
+    assert "two or three cases" in messages({"reference_pe": "m23", "cases": CASES[:1]})[0]
+    bad = [CASES[0], {**CASES[1], "revenue_growth": "1.5"}]
+    assert "outside -0.5 to 1 (a fraction: 3% is 0.03)" in messages({"reference_pe": "m23", "cases": bad})[0]
+    assert "should be k2" in messages({"reference_pe": "m23", "cases": [CASES[0], {**CASES[1], "id": "k5"}]})[0]
+    loss = [CASES[0], {**CASES[1], "net_margin": "-0.02"}]
+    assert "not positive" in messages({"reference_pe": "m23", "cases": loss})[0]
+    no_cap = [m for m in VAL_METRICS if m.name != "market_cap"]
+    assert "leave valuation empty" in messages({"reference_pe": "m23", "cases": CASES}, no_cap)[0]
+
+
+def test_the_valuation_must_be_in_the_memo_and_in_its_prose():
+    from auto_researcher.workstation.schemas import DraftMemo
+    from auto_researcher.workstation.valuation import check_stated
+    plain = DraftMemo.model_validate(draft())
+    assert check_stated(plain, [], required=True, inputs_ready=True)[0].code == "valuation_rejected"
+    assert check_stated(plain, [], required=True, inputs_ready=False) == []    # nothing to value: a limitation
+    assert check_stated(plain, [], required=False, inputs_ready=True) == []
+    out, _ = _value({"reference_pe": "m23", "cases": CASES})
+    half = DraftMemo.model_validate({**draft([*GOOD, para("What the price implies", "x", [], ["v2", "k1r"])]),
+                                     "valuation": {"reference_pe": "m23", "cases": CASES}})
+    assert "no paragraph cites k2r" in check_stated(half, out, required=True, inputs_ready=True)[0].message
+
+
+VAL_PARA = para("What the price implies",
+                "At the year-ago P/E of 16.0x [m23], today's price implies net income v2 above the TTM level. If "
+                "revenue grows 5.1% at a 14.5% margin and the P/E holds at 20.0x, the market value changes by k1r. "
+                "If revenue grows 3%, an assumption, at last year's 13% margin and the P/E returns to 16.0x, it "
+                "changes by k2r.", [], ["m23", "v2", "k1g", "k1m", "k1x", "k1r", "k2g", "k2m", "k2x", "k2r"])
+VAL_PLAN = {**PLAN, "metrics": [*PLAN["metrics"], "net_income_ttm", "net_margin_1y_ago", "pe_ttm_1y_ago"]}
+
+
+def test_a_memo_ends_with_what_the_price_implies_and_code_prints_the_figures():
+    good = {**draft([*GOOD, VAL_PARA]), "valuation": {"reference_pe": "m23", "cases": CASES}}
+    packet, state, llm = run(metrics=VAL_METRICS, plan=VAL_PLAN, drafts=[good], valuation=True)
+    assert codes(packet) == []
+    assert packet.paragraphs[-1].text == (
+        "At the year-ago P/E of 16.0x [m23], today's price implies net income 25.0% above the TTM level. If "
+        "revenue grows 5.1% at a 14.5% margin and the P/E holds at 20.0x, the market value changes by 4.9%. If "
+        "revenue grows 3%, an assumption, at last year's 13% margin and the P/E returns to 16.0x, it changes by "
+        "-26.2%.")
+    # The data analyst fetched the metrics a valuation needs, though the plan did not pick them.
+    assert {"revenue_ttm", "net_margin", "market_cap"} <= {m.name for m in state.metrics}
+
+
+
+def test_a_memo_without_its_valuation_is_repaired():
+    fixed_para = {**VAL_PARA, "kind": "analysis"}
+    repair = {"added": [fixed_para], "valuation": {"reference_pe": "m23", "cases": CASES}}
+    packet, state, llm = run(metrics=VAL_METRICS, plan=VAL_PLAN, drafts=[draft()], repairs=[repair], valuation=True)
+    assert codes(packet) == []
+    assert packet.paragraphs[-1].text.endswith("it changes by -26.2%.")
+    failed = next(e for e in state.audit if e["event"] == "draft_failed")
+    assert [f["code"] for f in failed["flags"]] == ["valuation_rejected"]
+

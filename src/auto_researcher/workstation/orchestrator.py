@@ -15,6 +15,8 @@ from .calc import run_calculations
 from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst
 from .llm import LLM
 from .normalise import normalise
+from .valuation import METRICS as VALUATION_METRICS
+from .valuation import check_stated, ready, value
 from .packet import ReviewPacket, build_packet, print_values
 from .repair import REPAIR_TASK, apply_repair, repairable
 from .verify import VERIFY_TASK, Verification, Verifier, to_flags
@@ -83,6 +85,25 @@ DRAFT_TASK = (
     "drafting: the limitations paragraphs must cover each one. If feedback is given, fix exactly those "
     "problems."
 )
+VALUATION_TASK = (
+    " End the memo with a section titled 'What the price implies', which sets out what today's price requires "
+    "and two or three paths for the next 12 months, and does not say which is likely, rank them, or call the "
+    "stock cheap, expensive, attractive or unattractive. In valuation, give reference_pe: a formula for a P/E "
+    "to set today's price against, from the evidence (the pe_ttm_1y_ago id), never a bare constant. Code "
+    "returns the net income today's market cap implies at that P/E (v1), the change from TTM net income that "
+    "requires (v2), the net margin on TTM revenue it requires (v3) and the reference P/E (v4). Then give two "
+    "or three cases, k1, k2 and k3, each a different path the evidence supports (margins stay where they are, "
+    "margins recover to the year-ago level, a named risk in the filings happens): a name, and formulas for "
+    "revenue growth over the next 12 months, the net margin then, and the P/E at the end, as fractions (3% is "
+    "0.03). Take each from the evidence where you can: the revenue_growth, net_margin, net_margin_1y_ago, "
+    "pe_ttm or pe_ttm_1y_ago ids, or a quoted figure such as guidance. A constant is allowed only as an "
+    "assumption, and the memo must call it one. Code returns each case's assumptions (k1g growth, k1m margin, "
+    "k1x P/E), its net income, TTM revenue grown at its rate times its margin (k1e), and the change in market "
+    "value it implies at its P/E (k1r), before dividends and buybacks; likewise k2 and k3. Write the ids where "
+    "the values go and cite them in metric_ids; code prints the values. For each case, say what within the "
+    "12 months would show it is happening: a figure in the next 10-Q, a stated risk, a margin line. If TTM "
+    "revenue, net income or market cap is missing, leave valuation empty and say so in a limitations paragraph."
+)
 # Problems found before drafting that the memo must disclose (the pilot's limitations
 # paragraphs left out a missing-filing-text flag the drafter was never shown).
 INPUT_FLAGS = ("missing_input", "stale_input", "llm_lookahead")
@@ -121,7 +142,7 @@ def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> l
 class Workstation:
     def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
                  max_redrafts: int = 1, paragraphs: int | None = None, repair: bool = True,
-                 verify: bool = False, verify_repair: bool = False) -> None:
+                 verify: bool = False, verify_repair: bool = False, valuation: bool = False) -> None:
         # A failed draft is repaired (only the paragraphs its checks name) or, with
         # repair=False, redrafted whole; max_redrafts bounds either.
         self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
@@ -130,10 +151,13 @@ class Workstation:
         # scripts/workstation.py since 2026-12-17: in a blind A/B the repaired paragraphs
         # were marked not right 9 of 20 times against 18, none worse (docs/workstation/DESIGN.md).
         self.verify, self.verify_repair = verify, verify_repair
+        # valuation: the memo ends with what the price implies and two or three 12-month cases,
+        # computed by code (valuation.py). Off here, on in scripts/workstation.py.
+        self.valuation = valuation
         # A length target for the memo (the draft is most of a memo's cost); None: no target.
-        self.draft_task = DRAFT_TASK + (f" Keep the memo to about {paragraphs} paragraphs in all, including the "
-                                        "limitations paragraphs: cover what matters most and drop the rest."
-                                        if paragraphs else "")
+        self.draft_task = DRAFT_TASK + (VALUATION_TASK if valuation else "") + (
+            f" Keep the memo to about {paragraphs} paragraphs in all, including the limitations paragraphs: cover "
+            "what matters most and drop the rest." if paragraphs else "")
         self.filings, self.metrics_tool, self.context_tool = filings, metrics, context
         self.versions = {"schema": SCHEMA_VERSION, "prompts": prompt_version(self.draft_task),"model": llm.model,
                          "filings": filings.version, "metrics": metrics.version, "context": context.version}
@@ -155,7 +179,7 @@ class Workstation:
 
         FilingAnalyst(self.llm, self.filings).run(state)
         BearCaseAnalyst(self.llm, self.filings).run(state)
-        DataAnalyst(self.metrics_tool).run(state)
+        DataAnalyst(self.metrics_tool, VALUATION_METRICS if self.valuation else ()).run(state)
         ContextAnalyst(self.context_tool).run(state)
 
         state.add_flags("gate", gates.check_documents(list(state.documents.values()), stage="documents"))
@@ -187,9 +211,12 @@ class Workstation:
                           message=f"calculation {cid} failed: {err}") for cid, err in errors.items()]
             normal, n_flags = normalise(memo.normalisation, [*state.metrics, *calcs], state.context, claims,
                                         state.documents, request.as_of, stage)
-            calcs = [*calcs, *normal]
+            valued, v_flags = value(memo.valuation, [*state.metrics, *calcs, *normal], state.context, claims, stage)
+            calcs = [*calcs, *normal, *valued]
             state.write("calculator", "calculations", calcs)
-            flags += n_flags
+            flags += n_flags + v_flags
+            if not v_flags:
+                flags += check_stated(memo, valued, self.valuation, ready(state.metrics), stage)
             return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
                                             stage=stage, documents=state.documents)
 
@@ -199,6 +226,7 @@ class Workstation:
                 inputs={**evidence, "memo": [{"ref": f"p{i}", **p.model_dump(mode="json")}
                                              for i, p in enumerate(memo.paragraphs, 1)],
                         "calculations": [c.model_dump(mode="json") for c in memo.calculations],
+                        **({"valuation": memo.valuation.model_dump(mode="json")} if memo.valuation else {}),
                         "omitted_claims": [o.model_dump(mode="json") for o in memo.omitted_claims],
                         "problems": problems})
             fixed, refused = apply_repair(memo, fix, allowed)

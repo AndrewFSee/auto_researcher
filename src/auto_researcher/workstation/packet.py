@@ -100,7 +100,9 @@ def show_value(value: float, unit: str | None) -> str:
     return f"{value:.2f}"
 
 
-_ID = re.compile(r"(?<![\w\[\"])([cno]\d+)(?![\w\]\[\"])")
+# Computed ids: calculations (c1), one-offs and normalised earnings (o1, n1), and a
+# valuation's figures (v1, k1g ... k3r).
+_ID = re.compile(r"(?<![\w\[\"])([cnov]\d+|k\d+[gmxer])(?![\w\]\[\"])")
 _DIFFERENCE = re.compile(r"\s*([cm]\d+)\s*-\s*([cm]\d+)\s*")
 # A word after which a bracketed id stands for the value itself ("revenue grew (c2) from",
 # "the tax rate applied is (n4), the 21% rate"), not a note on a figure before it.
@@ -111,7 +113,7 @@ _LINK = re.compile(r"\b(?:is|are|was|were|be|been|or|to|of|at|by|from|against|th
 # brackets, the drafter of the fifth pass bracketed computed ids too, as values ("a change
 # of [c2]") and as notes on its own figures ("4.4% [c3]"): 49 printed as bare tags.
 _CITE = re.compile(r"\[([^\[\]]+)\]")
-_COMPUTED = re.compile(r"[cno]\d+")
+_COMPUTED = re.compile(r"[cnov]\d+|k\d+[gmxer]")
 # A word after which a bracketed computed id stands where its value belongs ("a change of
 # [c2]", "is [n2] against", "still [c6] times"). After anything else, a figure ("$3,655M
 # [c6]"), a citation ("[b8][c6]") or a phrase ("than of sales [c1]"), it is a note on the
@@ -119,8 +121,9 @@ _COMPUTED = re.compile(r"[cno]\d+")
 _SLOT = re.compile(_LINK.pattern.replace(r"around)\s+$", r"around|change|changed|still|took|takes|absorbed)\s+\(?$"))
 # A word that gives the direction of a change, after which the value is its size: "net margin
 # fell c4" printed "fell -0.82 points" (PH) and "fell by c10" "fell by -$624M" (SYK).
+# "by" counts only after one ("fell by"): "the market value changes by k2r" needs its sign.
 _MOVE = re.compile(r"\b(?:fell|rose|grew|declined|dropped|increased|decreased|widened|narrowed|gained|lost|"
-                   r"climbed|slipped|by)\s+\(?$")
+                   r"climbed|slipped)(?:\s+by)?\s+\(?$")
 
 
 def show_computed(m: Metric, m_by_id: dict[str, Metric], size: bool = False) -> str:

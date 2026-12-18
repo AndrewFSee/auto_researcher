@@ -969,6 +969,26 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        turns it off): about $0.10 a memo, and no paragraph got worse. The library's own
        default (`Workstation(verify_repair=False)`) is unchanged. To size the gain, the
        jury should mark both versions in one sitting, memo by memo in shuffled order.
+   - What the price implies, and the cases (2026-12-17, `valuation.py`). In all seven
+     memos of the fifth pass the jury's first request was a bottom line: what the price
+     requires, with sized 12-month cases. No lean: the memo does not rank the cases or
+     call the stock cheap or expensive. The draft gives `valuation`: a reference P/E as a
+     formula over the evidence (the year-ago P/E; a bare constant is rejected), and two or
+     three cases, each with formulas for revenue growth, net margin and the P/E at the
+     end. Code returns the net income today's market cap implies at the reference P/E
+     (v1), the change from TTM net income that requires (v2), the net margin on TTM
+     revenue it requires (v3), the reference P/E (v4), and for each case its assumptions
+     (kNg, kNm, kNx), net income (kNe, TTM revenue x (1 + growth) x margin) and the change
+     in market value at its P/E (kNr, before dividends and buybacks). A constant
+     assumption is allowed but labelled as one in its metric. A formula that fails, a
+     value out of range (growth -50% to +100%, margin -50% to 80%, P/E up to 200x), a
+     loss-making case, a missing valuation when the inputs exist, or prose that does not
+     cite v2 or v3 and every kNr is a blocking `valuation_rejected`; the repair may
+     correct the valuation and the paragraphs that state it. The data analyst fetches
+     revenue, growth, net margin, P/E and market cap whatever the plan picked. On in
+     `scripts/workstation.py` (`--no-valuation`), off in the library. Separately, "by"
+     now marks a size only after a direction word ("fell by"), so "changes by k2r" keeps
+     its sign. All seven tickers of the normalised set have the inputs as of 2026-10-15.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

@@ -90,14 +90,17 @@ class BearCaseAnalyst:
 class DataAnalyst:
     role = "data"
 
-    def __init__(self, tool: MetricTool) -> None:
-        self.tool = tool
+    def __init__(self, tool: MetricTool, required: tuple[str, ...] = ()) -> None:
+        # required: metrics fetched whatever the plan picked (a valuation needs revenue,
+        # margin, P/E and market cap); added after the plan's, so its ids stay as they were.
+        self.tool, self.required = tool, required
 
     def run(self, state: WorkflowState) -> None:
         req = state.request
         plan = state.need_plan()
-        got = self.tool.metrics(req.ticker, plan.metrics, req.as_of)
-        state.log(self.role, "tool_call", tool="metrics", version=self.tool.version, names=plan.metrics,
+        names = [*plan.metrics, *(n for n in self.required if n not in plan.metrics)]
+        got = self.tool.metrics(req.ticker, names, req.as_of)
+        state.log(self.role, "tool_call", tool="metrics", version=self.tool.version, names=names,
                   snapshots={m.id: m.snapshot_id for m in got})
         state.write(self.role, "metrics", got)
 

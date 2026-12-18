@@ -1,0 +1,191 @@
+"""What the price implies, and the 12-month cases: the drafter proposes, code computes.
+
+In every memo of the fifth normalised pass, the jury's first request was a bottom line:
+what the current multiple requires, with sized cases for the next 12 months. The memos
+stopped at the evidence. A draft now gives (``schemas.Valuation``):
+
+* a reference P/E, a formula over the evidence (the year-ago P/E): code returns the net
+  income today's market cap implies at that multiple (v1), the change from TTM net
+  income it requires (v2), the net margin on TTM revenue it requires (v3), and the
+  reference P/E itself (v4);
+* two or three cases (k1 to k3), each with formulas for revenue growth over the next 12
+  months, the net margin then and the P/E at the end. Code returns the assumptions
+  (``kNg``, ``kNm``, ``kNx``), the case's net income, TTM revenue grown at the case's
+  rate times its margin (``kNe``), and the change in market value it implies at the
+  case's P/E (``kNr``), before dividends and buybacks.
+
+An assumption that is only a constant is allowed, but its metric says so, and the memo
+must call it an assumption. No case is ranked and no lean is drawn: the memo lays out
+what each path requires and what would show it happening.
+
+A formula that fails, a value out of range, or a memo that leaves the figures out of its
+prose is a blocking flag, so the repair corrects the valuation or the paragraphs.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+
+from .calc import CalcError, evaluate
+from .schemas import Claim, ContextItem, DraftMemo, Flag, Metric, Valuation
+
+NEEDS = ("revenue_ttm", "net_income_ttm", "market_cap")
+# The metrics a valuation rests on: the data analyst fetches them when valuation is on.
+METRICS = ("revenue_ttm", "revenue_growth", "net_margin", "pe_ttm", "market_cap")
+GROWTH = (-0.5, 1.0)
+MARGIN = (-0.5, 0.8)
+PE = (0.0, 200.0)
+CASE_IDS = ("k1", "k2", "k3")
+
+
+def _metric(mid: str, name: str, value: float, unit: str, base: Metric, used: list[str], definition: str,
+            formula: str) -> Metric:
+    return Metric(id=mid, name=name, value=value, unit=unit, as_of=base.as_of,  # type: ignore[arg-type]
+                  available_date=base.available_date, period=base.period, source=f"valuation: {formula}",
+                  snapshot_id="calc:" + ";".join(dict.fromkeys(used)), max_age_days=100_000, definition=definition)
+
+
+def _adjusted(expr: str) -> bool:
+    """Whether a formula moves the evidence by a constant of its own ("m23 * 0.8", "m2 -
+    0.02"), rather than only scaling it by a power of ten ("f8[\"919\"] * 1e6", "/ 100").
+    A number inside a quote reference is the quote's, not a constant."""
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return False
+    quoted = {id(n.slice) for n in ast.walk(tree) if isinstance(n, ast.Subscript)}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and id(n) not in quoted:
+            v = abs(float(n.value))
+            if v == 0 or not math.isclose(math.log10(v), round(math.log10(v))):
+                return True
+    return False
+
+
+def ready(metrics: list[Metric]) -> bool:
+    """Whether the inputs for a valuation have values."""
+    by_name = {m.name: m for m in metrics}
+    return all((m := by_name.get(n)) is not None and m.value is not None and m.value > 0 for n in NEEDS)
+
+
+def value(val: Valuation | None, metrics: list[Metric], context: list[ContextItem], claims: dict[str, Claim],
+          stage: str = "") -> tuple[list[Metric], list[Flag]]:
+    """(the valuation's metrics, flags for what cannot be computed)."""
+    if val is None:
+        return [], []
+    flags: list[Flag] = []
+
+    def reject(ref: str, message: str) -> None:
+        flags.append(Flag(code="valuation_rejected", ref=ref, stage=stage, message=message))
+
+    if not ready(metrics):
+        reject("valuation", "a valuation needs positive TTM revenue, TTM net income and market cap, and one of "
+                            "them is missing: leave valuation empty and say so in a limitations paragraph")
+        return [], flags
+    m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
+    by_name = {m.name: m for m in metrics}
+    rev, ni, cap = (by_name[n] for n in NEEDS)
+    assert rev.value is not None and ni.value is not None and cap.value is not None
+
+    def calc(expr: str, what: str, ref: str, bounds: tuple[float, float]) -> tuple[float, list[str]] | None:
+        try:
+            v, used = evaluate(expr, m_by_id, c_by_id, claims)
+        except CalcError as e:
+            reject(ref, f"{what} {expr!r}: {e}")
+            return None
+        if not bounds[0] < v <= bounds[1]:
+            reject(ref, f"{what} {expr!r} is {v:.3g}, outside {bounds[0]:g} to {bounds[1]:g}"
+                        + (" (a fraction: 3% is 0.03)" if bounds[1] <= 1 else ""))
+            return None
+        return v, used
+
+    def source(expr: str, used: list[str]) -> str:
+        if not used:
+            return f"an assumption ({expr}), a constant not taken from the evidence: the memo must call it one"
+        if _adjusted(expr):
+            return (f"partly an assumption ({expr}): the evidence adjusted by a constant the memo must call an "
+                    "assumption")
+        return f"from the evidence ({expr})"
+
+    out: list[Metric] = []
+    got = calc(val.reference_pe, "reference P/E", "valuation", PE)
+    if got is not None:
+        ref_pe, used = got
+        if not used:
+            reject("valuation", f"reference P/E {val.reference_pe!r} is a bare constant: take it from the "
+                                "evidence, such as the year-ago P/E")
+        else:
+            need = cap.value / ref_pe
+            out += [
+                _metric("v1", f"net income today's market cap implies at a P/E of {ref_pe:.1f}x", need, "usd", cap,
+                        [cap.id, *used], "Market cap / the reference P/E: the net income at which today's price "
+                                         "would trade at that multiple.", f"{cap.id} / ({val.reference_pe})"),
+                _metric("v2", "change from TTM net income the price implies at the reference P/E",
+                        need / ni.value - 1, "pct", cap, [cap.id, ni.id, *used],
+                        "v1 / TTM net income - 1: how far net income would have to move for today's price to "
+                        "sit at the reference P/E.", f"v1 / {ni.id} - 1"),
+                _metric("v3", "net margin on TTM revenue the price implies at the reference P/E",
+                        need / rev.value, "pct", cap, [cap.id, rev.id, *used],
+                        "v1 / TTM revenue: the net margin at which today's revenue would earn v1.",
+                        f"v1 / {rev.id}"),
+                _metric("v4", "reference P/E", ref_pe, "x", cap, used,
+                        f"The P/E today's price is set against, {source(val.reference_pe, used)}.",
+                        val.reference_pe),
+            ]
+
+    if not 2 <= len(val.cases) <= 3:
+        reject("valuation", f"give two or three cases, not {len(val.cases)}")
+    for i, case in enumerate(val.cases[:3]):
+        k = CASE_IDS[i]
+        label = f"{k} ({case.name})"
+        if case.id != k:
+            reject(k, f"case {case.id!r} should be {k}: number the cases k1, k2, k3 in order")
+            continue
+        g = calc(case.revenue_growth, f"{label}: revenue growth", k, GROWTH)
+        m = calc(case.net_margin, f"{label}: net margin", k, MARGIN)
+        x = calc(case.pe, f"{label}: P/E", k, PE)
+        if g is None or m is None or x is None:
+            continue
+        (gv, gu), (mv, mu), (xv, xu) = g, m, x
+        earnings = rev.value * (1 + gv) * mv
+        if earnings <= 0:
+            reject(k, f"{label}: net income of {earnings / 1e6:,.0f}M is not positive, so a P/E gives it no value")
+            continue
+        out += [
+            _metric(f"{k}g", f"{case.name}: revenue growth over the next 12 months", gv, "pct", cap, gu,
+                    f"Case {k}'s revenue growth, {source(case.revenue_growth, gu)}.", case.revenue_growth),
+            _metric(f"{k}m", f"{case.name}: net margin", mv, "pct", cap, mu,
+                    f"Case {k}'s net margin, {source(case.net_margin, mu)}.", case.net_margin),
+            _metric(f"{k}x", f"{case.name}: P/E at the end of the 12 months", xv, "x", cap, xu,
+                    f"Case {k}'s P/E, {source(case.pe, xu)}.", case.pe),
+            _metric(f"{k}e", f"{case.name}: net income in 12 months", earnings, "usd", cap, [rev.id, f"{k}g", f"{k}m"],
+                    f"TTM revenue x (1 + {k}g) x {k}m.", f"{rev.id} * (1 + {k}g) * {k}m"),
+            _metric(f"{k}r", f"{case.name}: change in market value", earnings * xv / cap.value - 1, "pct", cap,
+                    [f"{k}e", f"{k}x", cap.id],
+                    f"{k}e x {k}x / market cap - 1: the change in market value the case implies over 12 months, "
+                    "before dividends and buybacks.", f"{k}e * {k}x / {cap.id} - 1"),
+        ]
+    return out, flags
+
+
+def check_stated(memo: DraftMemo, computed: list[Metric], required: bool, inputs_ready: bool,
+                 stage: str = "") -> list[Flag]:
+    """Blocking flags when the valuation is required but missing, or computed but not in
+    the prose: the paragraphs must cite what the price implies (v2 or v3) and each case's
+    change in market value (kNr)."""
+    def flag(message: str) -> list[Flag]:
+        return [Flag(code="valuation_rejected", ref="valuation", stage=stage, message=message)]
+
+    if memo.valuation is None:
+        return flag("the memo has no valuation: add one (a reference P/E and two or three cases), and a closing "
+                    "section that states what the price implies and each case") if required and inputs_ready else []
+    have = {m.id for m in computed}
+    cited = {x for p in memo.paragraphs for x in p.metric_ids}
+    missing = [x for x in sorted(have) if x.endswith("r") and x[:-1] in CASE_IDS and x not in cited]
+    if "v2" in have and not {"v2", "v3"} & cited:
+        missing.insert(0, "v2 or v3")
+    if missing:
+        return flag(f"no paragraph cites {', '.join(missing)}: state what the price implies and each case's "
+                    "change in market value, writing the id where the value goes")
+    return []
