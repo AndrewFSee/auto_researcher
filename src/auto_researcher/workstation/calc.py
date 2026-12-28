@@ -29,8 +29,20 @@ import re
 from .gates import Number, before, numbers_in, source_numbers
 from .schemas import Calculation, Claim, ContextItem, Metric
 
-FUNCTIONS: dict[str, Callable[..., float]] = {"abs": lambda x: abs(x), "min": lambda *a: min(a),
-                                             "max": lambda *a: max(a)}
+
+def _abs(x: float) -> float:
+    return abs(x)
+
+
+def _min(*values: float) -> float:
+    return min(values)
+
+
+def _max(*values: float) -> float:
+    return max(values)
+
+
+FUNCTIONS: dict[str, Callable[..., float]] = {"abs": _abs, "min": _min, "max": _max}
 
 
 class CalcError(ValueError):
