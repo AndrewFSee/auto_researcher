@@ -15,7 +15,8 @@ import pytest
 
 from auto_researcher.workstation.claude import PREAMBLE, ClaudeLLM, LLMError, render_inputs, strict_schema
 from auto_researcher.workstation.schemas import DraftMemo, Plan, ResearchNotes
-from auto_researcher.workstation.tools.filings import LakeFilings, passages, with_lead
+from auto_researcher.workstation.tools.filings import LakeFilings, passages, rest, spans, unlocated, with_lead
+from auto_researcher.workstation.tools.sections import locate
 from auto_researcher.workstation.tools.hub import HubContext
 from auto_researcher.workstation.tools.market import TickerLakeMetrics
 
@@ -117,9 +118,50 @@ def test_a_passage_opens_with_the_end_of_the_one_before():
     first, second = with_lead(parts)
     assert first == parts[0]
     assert second.endswith("Fiscal 2025 \u2022 SDG&A includes charges of $667 million.")
-    assert second.startswith("Long text") and len(second) <= 300 + 1 + len(parts[1])
+    assert second.startswith("Long text") and 300 <= len(second) - 1 - len(parts[1]) <= 340   # whole sentences
     assert with_lead(["Short heading", "Text."]) == ["Short heading", "Short heading Text."]
     assert with_lead([]) == []
+    # Philip Morris: the repeat opened at "in India", so a quote that did had lost its period.
+    long = "During the six months ended June 30, 2025 and 2026, we recorded fair value adjustments " + "for our investments " * 18
+    assert with_lead(["Rates rose. " * 90 + long, "in India of $410 million."])[1].startswith("During the six months")
+
+
+MDA_TITLE = "Management\u2019s Discussion and Analysis of Financial Condition and Results of Operations"
+
+
+def _located(form, text):
+    return {k: text[a:b] for k, (a, b) in locate(form, text).items()}
+
+
+def test_a_section_runs_through_its_page_headers_and_links_to_the_next_item():
+    toc = f"Item 1A.\nRisk Factors\n9\nItem 7.\n{MDA_TITLE}\n20\nItem 7A.\nQuantitative and Qualitative Disclosures\n30\n"
+    risk = "PART I\nITEM 1A. RISK FACTORS\nPrices may fall. " + "We face rivals. " * 9 + "\n12\nPART I\nITEM 1A. RISK FACTORS\nMore.\n"
+    mda = (f"Item 7. {MDA_TITLE}\nSales rose. See the risks set forth under \u201c\nItem 1A. Risk Factors\n.\u201d and\n"
+           "Item 8. Financial Statements and Supplementary Data\nof this report. Margins rose on price.\n"
+           "ITEM 7 |\nBusiness Segment Operations\nBoth segments grew.\n")
+    text = toc + risk + "Item 1B. Unresolved Staff Comments\nNone.\n" + mda + "Item 7A. Quantitative and Qualitat\nive Disclosures\n" + "Rates may rise. " * 9
+    got = _located("10-K", text)
+    assert "PART I\n" + got["1A"] == risk and got["7"] == mda and got["7A"].startswith("Item 7A. Quantitative and Qualitat")
+
+
+def test_titles_are_found_split_by_the_text_and_in_either_order():
+    k = ("Items 1 and 2. Business and Properties\nWe drill.\nItem 1A. Ri\nsk Factors\nOil may fall.\n"
+         "Item 7. Management\n\u2019\ns Discussion and Analysis of Results of Operations and Financial Condition\nOutput rose.\n"
+         "Item 8. Financial Statements\n")
+    got = _located("10-K", k)
+    assert "We drill" in got["1"] and "Oil may fall" in got["1A"] and got["7"].endswith("Output rose.\n")
+    q = f"Item 2. {MDA_TITLE}\nSales rose.\nItem 3. Quantitative\nPART II\nItem 2. Unregistered Sales of Equity\n" + "Bought. " * 50
+    assert _located("10-Q", q)["I-2"].endswith("Sales rose.\n")
+
+
+def test_the_longer_span_is_used_and_an_unlocated_mdna_leaves_the_rest_to_search():
+    mda = f"Item 7. {MDA_TITLE}\n" + "Sales increased primarily due to price. " * 300 + "\n"
+    text = "Cover.\n" + mda + "Item 8. Financial Statements\nNotes."
+    assert spans("10-K", text, {"7": [len(text) - 30, len(text)]})["7"] == (7, 7 + len(mda))
+    assert spans("10-K", text, {"7": [9, 7 + len(mda)]})["7"] == (9, 7 + len(mda))     # sentiq's, where it is as long
+    assert unlocated("10-K", {"1A": (0, 20_000), "7": (0, 12_000)}) == []
+    assert unlocated("10-K", {"1A": (0, 20_000), "7": (0, 300)}) == ["7"]
+    assert rest("aaaBBBccc", {"7": (3, 6)}) == "aaa\nccc"
 
 
 def _lake(tmp_path):
@@ -156,6 +198,19 @@ def test_lake_filings_reads_the_latest_10k_and_later_10qs_only(tmp_path):
     hits = tool.search("ACME", "largest customer percent of net sales", date(2026, 5, 15), k=2)
     assert hits and all("largest customer" in d.text for d in hits)
     assert tool.documents("ACME", date(2024, 12, 31)) == []
+
+
+def test_a_filing_without_its_mdna_is_named(tmp_path):
+    tool = LakeFilings(tmp_path)
+    risk = "Prices may fall. " * 900
+    pointer = "Item 7. MD&A\nSee our Annual Report, Exhibit 13.\n"
+    row = {"form": "10-K", "accession": "a", "filing_date": "2026-02-20", "sections": {"1A": [0, len(risk)]}}
+    tool.filings = lambda ticker, as_of: [{**row, "text": risk + pointer}]
+    assert "10-K filed 2026-02-20 does not contain its MD&A" in tool.gaps("ACME", date(2026, 5, 1))[0]
+    assert [d.section for d in tool.documents("ACME", date(2026, 5, 1))][-1] is None   # the rest is searched
+    explained = "Sales increased 4% primarily due to price. " * 9
+    tool.filings = lambda ticker, as_of: [{**row, "text": risk + explained}]
+    assert tool.gaps("ACME", date(2026, 5, 1)) == []   # it is there, under no heading we know
 
 
 # -- TickerLake metrics ---------------------------------------------------------------------

@@ -25,6 +25,9 @@ import argparse
 import json
 import random
 import sys
+from collections.abc import Mapping
+from datetime import date
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +39,7 @@ from auto_researcher.workstation.claude import call_cost  # noqa: E402
 from auto_researcher.workstation.packet import ReviewPacket, to_markdown  # noqa: E402
 from auto_researcher.workstation.schemas import (  # noqa: E402
     BLOCKING, Claim, ContextItem, Document, DraftMemo, Evidence, Metric, Request, ResearchNotes)
+from auto_researcher.workstation.tools.filings import LakeFilings  # noqa: E402
 
 TEMPLATE = ROOT / "src" / "auto_researcher" / "workstation" / "review_template.html"
 RUNS = ROOT / "data" / "workstation" / "runs"
@@ -44,6 +48,30 @@ OUT = ROOT / "data" / "workstation" / "review"
 
 # The verifier's findings: left off the page with --blind, so the reviewer's marks test it.
 VERIFIER_FLAGS = {"unsupported_statement"}
+
+
+@cache
+def _passages(ticker: str, as_of: date) -> dict[str, Document]:
+    return {d.doc_id: d for d in LakeFilings().documents(ticker, as_of)}
+
+
+def show_lead_ins(packet: dict, state: dict, passages: Mapping[str, Document] | None = None) -> None:
+    """Give a run made before packets kept the filing's text ahead of each quote the same
+    text a current run shows, from the same filings. Without it a page that sets an old
+    version beside a new one gives the versions away, and only the old one's quotes lack
+    their headings and periods."""
+    quotes = [q for p in packet["paragraphs"] for c in p["claims"] for q in c["quotes"]]
+    if not quotes or any("before" in q for q in quotes):
+        return
+    if passages is None:
+        req = Request.model_validate(state["request"])
+        passages = _passages(req.ticker, req.as_of)
+    for k, d in state["documents"].items():
+        # Passages now open with the end of the one before; anything else is another text.
+        if k in passages and passages[k].text.endswith(d["text"]):
+            d["text"] = passages[k].text
+    for q in quotes:
+        q["before"] = gates.lead_in(q["quote"], state["documents"][q["doc_id"]]["text"])
 
 
 def drafter_claims(state: dict) -> dict[str, Claim]:
@@ -91,6 +119,7 @@ def memo_data(row: dict, hide: frozenset[str] | set[str] = frozenset()) -> dict:
     folder = RUNS / row["run"]
     packet = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
     state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+    show_lead_ins(packet, state)
     kinds = [p.get("kind", "analysis") for p in state["drafts"][-1]["paragraphs"]]
     claims = drafter_claims(state)
     traced = figures(state, claims)
@@ -121,7 +150,9 @@ def memo_data(row: dict, hide: frozenset[str] | set[str] = frozenset()) -> dict:
 def blind_markdown(row: dict, hide: frozenset[str] | set[str] = VERIFIER_FLAGS) -> str:
     """A memo as memo.md shows it, without the flags in ``hide``, and with each paragraph
     led by its number on the review page."""
-    packet = ReviewPacket.model_validate_json((RUNS / row["run"] / "packet.json").read_text(encoding="utf-8"))
+    raw = json.loads((RUNS / row["run"] / "packet.json").read_text(encoding="utf-8"))
+    show_lead_ins(raw, json.loads((RUNS / row["run"] / "state.json").read_text(encoding="utf-8")))
+    packet = ReviewPacket.model_validate(raw)
     packet = packet.model_copy(update={
         "flags": [f for f in packet.flags if f.code not in hide],
         "paragraphs": [p.model_copy(update={"text": f"**{p.ref}.** {p.text}"}) for p in packet.paragraphs]})

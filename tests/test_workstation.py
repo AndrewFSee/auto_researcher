@@ -138,6 +138,16 @@ def test_stale_market_data_is_surfaced_but_not_blocking():
     assert "approve_for_internal_use" in packet.allowed_actions
 
 
+def test_a_filing_without_its_mdna_is_flagged_for_the_memo_to_disclose():
+    said = "the 10-K filed 2026-02-20 does not contain its MD&A"
+    llm = ScriptedLLM({"orchestrator_plan": PLAN, "filing_analyst": FILING, "bear_analyst": BEAR, "orchestrator_draft": [draft()]})
+    ws = Workstation(llm, FixtureFilings([MDA, RISKS], missing=(said,)), FixtureMetrics(METRICS), FixtureContext([MACRO, BANDS]))
+    packet, _ = ws.run(Request(ticker="ACME", as_of=AS_OF, question="Leverage?"))
+    assert any(f.code == "missing_input" and f.message == said for f in packet.flags)
+    drafted = next(c["inputs"] for c in llm.calls if c["role"] == "orchestrator_draft")
+    assert any(said in f for f in drafted["input_flags"])
+
+
 def test_missing_filing_is_flagged_and_listed_as_a_gap():
     bear = {"claims": [], "gaps": ["No risk-factor text was available."]}
     paras = [GOOD[0], para("Leverage", "Net debt is 2.4x EBITDA.", ["f2"], ["m3"])]
@@ -1167,6 +1177,30 @@ def test_the_review_page_puts_each_version_first_about_equally_often():
         for r in rows:
             first.setdefault(r["ticker"], r["pilot"])
         assert list(first.values()).count("old") in (3, 4)
+
+
+def test_the_review_page_shows_an_old_runs_quotes_with_the_same_text_before_them():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "scripts" / "workstation_review.py"
+    spec = importlib.util.spec_from_file_location("workstation_review", path)
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    old = "A net charge of $667 million was recorded."
+    doc = Document(doc_id="10-K:1#7.2", ticker="ACME", form="10-K", filed=date(2026, 9, 9), section="7",
+                   text=f"Fiscal 2025 {old}")
+    def run(quote: dict) -> tuple[dict, dict]:
+        return ({"paragraphs": [{"claims": [{"quotes": [quote]}]}]},
+                {"documents": {doc.doc_id: {**doc.model_dump(mode="json"), "text": old}}})
+    packet, state = run({"doc_id": doc.doc_id, "quote": old})
+    review.show_lead_ins(packet, state, {doc.doc_id: doc})
+    assert packet["paragraphs"][0]["claims"][0]["quotes"][0]["before"] == "Fiscal 2025"
+    # A packet that keeps the text already is left as it was.
+    packet, state = run({"doc_id": doc.doc_id, "quote": old, "before": None})
+    review.show_lead_ins(packet, state, {doc.doc_id: doc})
+    assert packet["paragraphs"][0]["claims"][0]["quotes"][0]["before"] is None
+    assert state["documents"][doc.doc_id]["text"] == old
 
 
 def test_the_drafter_reads_the_words_before_a_quote_and_may_use_their_figures():

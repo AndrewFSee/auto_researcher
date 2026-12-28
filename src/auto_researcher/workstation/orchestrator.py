@@ -232,6 +232,8 @@ class Workstation:
         state.add_flags("gate", gates.check_inputs(state.metrics, state.context, request.as_of))
         state.add_flags("gate", gates.check_coverage(plan, state.retrieval, state.metrics, state.context))
         state.add_flags("gate", gates.check_text_vs_numbers(list(state.documents.values()), state.metrics))
+        state.add_flags("gate", [Flag(code="missing_input", ref="filings", stage="inputs", message=m)
+                                 for m in self.filings.gaps(request.ticker, request.as_of)])
         claims = {c.id: c for c in gates.with_lead_ins(kept_f + kept_b, state.documents)}
         dropped = {**dropped_f, **dropped_b}
 

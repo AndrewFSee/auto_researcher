@@ -1222,6 +1222,45 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        stays in (PH, SYK, MCK), and 12-month cases that clash with the rest of the memo (SYK,
        PH, LOW, MCK). All sets since norm7 use the same seven companies, so none of this
        shows how the memos do on companies the fixes were not written for.
+     - Version N (2026-12-28) tests that: seven companies never used before, written once by
+       the code of f072a8d (new7_old, 46 calls) and once by 2f46dfc (new7_new, 47 calls), on
+       one page. The rule was fixed first: the largest unused S&P 500 member of each
+       sector by market cap on the memo date, for the seven largest sectors (TSLA, LLY, MU, MA,
+       GE, PM, VZ; V and BRK.B have no market cap in the data). f072a8d ran from a separate
+       worktree with only the plan runner added. Its packets did not keep the text before
+       a quote, so the review script fills it in from the same filings (`show_lead_ins`);
+       otherwise the format would give the versions away. TSLA's trailing P/E (376) is outside
+       the valuation step's 0 to 200, so both of its memos say why they give no cases.
+     - Found while choosing them: the section spans from sentiq's archive are cut short for some
+       filings. Of 491 S&P 500 companies' latest 10-K, 55 have an MD&A span under 10,000
+       characters, 32 of them none. Page headers that repeat the item title make the span
+       start at its last page (MA, MSFT), and a cross-reference to the MD&A ends it early
+       (CTAS, WMT). CTAS's 10-K MD&A and the 10-K risk factors of LOW and MCK have been cut short
+       in every set. Nothing flags it. Left alone for Version N, so both versions read the
+       same evidence; MA's memos rest on 18 passages where the others have over 100.
+     - Version N marks (2026-12-28, one sitting): not right 35/80 (f072a8d) against 17/87
+       (2f46dfc), 44% to 20%, Fisher p 0.0008. Wrong 12 to 3 (p 0.01), over 23 to 14 (p 0.06).
+       The current version did better for all seven companies; without MA it is 30/70
+       against 13/74 (p 0.001). By section, old then new: business 8/19, 2/18; earnings
+       quality 7/20, 5/21; balance 5/14, 0/15; risk 6/7, 4/12; valuation 0/7, 3/8; price
+       6/10, 1/11; review 3/3, 2/2. So the work since f072a8d carries over to companies it
+       was not written for. It is the whole set of changes that was tested, not any one.
+       The three wrongs are confirmed. PM: the India and Sri Lanka gain and loss are the first
+       halves of 2025 and 2026, and the filing says so just before the quote, but the quote opened
+       its passage, where the carried-over text starts mid-sentence, so neither the drafter
+       nor the page had it. MA: "revised once already" misses the same change of estimate in
+       the first half of 2025. VZ: June 30 debt listed among figures that straddle January's
+       Frontier closing.
+     - Fixes for N (2026-12-28). `tools/sections.py` finds sections from the item headings: an
+       item number at a line's start with that item's own title, not a reference inside a
+       sentence; repeated page headers are one section. The tool takes its span where it is
+       clearly longer than sentiq's. Over the S&P 500's latest filings, spans under 10,000
+       characters (or none) fall from 69 to 33 for the 10-K MD&A, 40 to 20 for risk factors and
+       54 to 23 for the 10-Q MD&A. Where a section is still missing the rest of the filing is
+       searched as well. A 10-K that holds no MD&A at all (IBM, WFC, USB, BNY, PGR, CLX) raises a
+       `missing_input` flag, which the memo must disclose. MA now has 141 passages, not 18. The
+       text a passage repeats from the one before starts at a sentence, so PM's gain keeps
+       its period. No jury has marked memos written with these fixes.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
@@ -1236,6 +1275,7 @@ src/auto_researcher/workstation/
   llm.py            LLM protocol; ScriptedLLM for tests (Claude client in Phase 2)
   tools/base.py     tool protocols, as-of enforcement, snapshot ids
   tools/fixtures.py fixture-backed tools
+  tools/sections.py where a filing's sections start and end, from its item headings
   agents.py         filing, bear-case, data and context analysts
   gates.py          deterministic checks -> flags
   orchestrator.py   the workflow
