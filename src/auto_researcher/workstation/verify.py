@@ -19,13 +19,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .gates import lead_in
 from .llm import LLM
 from .schemas import Claim, ContextItem, Document, DraftMemo, Flag, Metric
 
 VERIFY_TASK = (
     "You check an investment memo, one paragraph at a time, against the evidence each paragraph cites. "
     "For every paragraph, judge whether its statements are supported by that evidence alone: the quotes, "
-    "the metric and context values (read by their definitions and dates) and the calculations. Report a "
+    "the metric and context values (read by their definitions and dates) and the calculations. A quote's "
+    "'before' is the filing's text just before it: use it for the quote's subject, table headings and "
+    "period. Report a "
     "problem for: a statement of fact no cited quote or value supports (a named event, term, cause or "
     "attribution); a conclusion stronger than the evidence (a trend from one quarter, a headline about the "
     "horizon from a model with no skill at it, a change claimed without values for both dates); figures "
@@ -34,7 +37,9 @@ VERIFY_TASK = (
     "paragraph's opening sentence is its headline: check it on its own against the paragraph's cited "
     "figures and quotes. It is 'over' if those figures do not bear it out or cut against it, or if it "
     "states as fact a cause the evidence shows only in part; a caveat later in the paragraph does not cure "
-    "an unqualified headline. A ranking or judgment the figures are consistent with is not a problem. A "
+    "an unqualified headline. A ranking ('the main risk', 'the largest item', 'the most direct exposure') is "
+    "'over' unless the paragraph's evidence sizes what it is ranked against; another judgment the figures are "
+    "consistent with is not a problem. A "
     "statement the paragraph marks as its own inference is a problem only if the inference does not "
     "follow. Wording and style are not problems. Verdict per paragraph: 'right' (no problem), 'over' (some "
     "statement goes beyond the evidence), 'wrong' (a statement contradicts the evidence). Quote the "
@@ -87,7 +92,7 @@ def verify_inputs(memo: DraftMemo, claims: dict[str, Claim], metrics: list[Metri
         for cid in p.claim_ids:
             for e in claims[cid].evidence if cid in claims else []:
                 doc = documents.get(e.doc_id)
-                quotes.append({"claim": cid, "quote": e.quote, "form": doc.form if doc else None,
+                quotes.append({"claim": cid, "before": lead_in(e.quote, doc.text) if doc else None, "quote": e.quote, "form": doc.form if doc else None,
                                "filed": doc.filed.isoformat() if doc else None,
                                "section": doc.section if doc else None})
         cited = [m_by_id[x] for x in p.metric_ids if x in m_by_id]

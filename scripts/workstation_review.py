@@ -10,6 +10,11 @@ memo as markdown, without the verifier's flags, to data/workstation/review/blind
 for a reviewer that reads files: the run folder's memo.md carries those flags. With
 --mask LABEL, the page and the copies are named LABEL and show no draft counts or costs,
 so a reviewer comparing two versions of the same memos cannot tell which was repaired.
+Given several pilots, the page holds all their memos for one sitting (a jury's marks drift
+between sittings, so versions are compared only within one): with --mask, the memos are
+shuffled, a ticker that appears more than once is labelled CL-a, CL-b in that shuffled
+order, and the key from label to run is written to data/workstation/review/keys/<LABEL>.json,
+outside the blind copies.
 The page stores its marks in the artifact's database (collection ``reviews``, one
 document per run), where Claude reads them back.
 """
@@ -18,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -49,7 +55,7 @@ def drafter_claims(state: dict) -> dict[str, Claim]:
     for slot in ("research_notes", "bear_notes"):
         if state.get(slot):
             kept, _, _ = gates.gate_claims(ResearchNotes.model_validate(state[slot]), docs, req.as_of, "claims")
-            claims.update({c.id: c for c in gates.apply_claim_quotes(kept, added)})
+            claims.update({c.id: c for c in gates.with_lead_ins(gates.apply_claim_quotes(kept, added), docs)})
     return claims
 
 
@@ -122,9 +128,26 @@ def blind_markdown(row: dict, hide: frozenset[str] | set[str] = VERIFIER_FLAGS) 
     return to_markdown(packet)
 
 
+def shuffle_versions(rows: list[dict], label: str) -> None:
+    """Shuffle in place, drawing again until each pilot's memo comes first for about as many tickers as the others',
+    so a reviewer who marks the first copy differently from the second does not favour one version."""
+    rng = random.Random(label)
+    pilots = {r["pilot"] for r in rows}
+    tickers = [r["ticker"] for r in rows]
+    for _ in range(1000):
+        rng.shuffle(rows)
+        first: dict[str, str] = {}
+        for r in rows:
+            if tickers.count(r["ticker"]) > 1:
+                first.setdefault(r["ticker"], r["pilot"])
+        led = [list(first.values()).count(p) for p in pilots]
+        if max(led) - min(led) <= 1:
+            return
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
-    ap.add_argument("pilot", type=Path)
+    ap.add_argument("pilot", type=Path, nargs="+", help="one pilot summary, or several to mark in one sitting")
     ap.add_argument("--blind", action="store_true", help="leave the verifier's advisory flags off the page")
     ap.add_argument("--blind-md", action="store_true",
                     help="also write each memo as markdown without the verifier's flags, for a reviewer that reads files")
@@ -133,14 +156,36 @@ def main() -> None:
     ap.add_argument("--title", default="Memo Review Desk", help="the page's title")
     ap.add_argument("--spent", type=float, help="total spent on the pilot's runs, if more than these memos cost")
     args = ap.parse_args()
-    pilot = json.loads(args.pilot.read_text(encoding="utf-8"))
+    pilots = [json.loads(p.read_text(encoding="utf-8")) for p in args.pilot]
+    if len({p["as_of"] for p in pilots}) != 1:
+        ap.error("the pilots have different as-of dates")
+    pilot = pilots[0]
+    rows = [{**r, "pilot": path.stem} for path, p in zip(args.pilot, pilots) for r in p["memos"] if r.get("run")]
+    if len(pilots) > 1:
+        if not args.mask:
+            ap.error("several pilots go on one page only with --mask")
+        shuffle_versions(rows, args.mask)
+        seen: dict[str, int] = {}
+        for r in rows:
+            seen[r["ticker"]] = seen.get(r["ticker"], 0) + 1
+        count: dict[str, int] = {}
+        for r in rows:
+            t = r["ticker"]
+            if seen[t] > 1:
+                count[t] = count.get(t, 0) + 1
+                r["label"] = f"{t}-{'abcdefgh'[count[t] - 1]}"
+        keys = OUT / "keys"
+        keys.mkdir(parents=True, exist_ok=True)
+        (keys / f"{args.mask}.json").write_text(json.dumps(
+            {r.get("label", r["ticker"]): {"run": r["run"], "pilot": r["pilot"]} for r in rows}, indent=1),
+            encoding="utf-8")
     hide = VERIFIER_FLAGS if args.blind else set()
-    memos = [memo_data(r, hide) for r in pilot["memos"] if r.get("run")]
+    memos = [{**memo_data(r, hide), "ticker": r.get("label", r["ticker"])} for r in rows]
     cost = sum(m["cost"] for m in memos)
     data: dict = {"as_of": pilot["as_of"], "cost": round(cost, 2), "spent": args.spent, "memos": memos}
     if args.mask:
         data.update(cost=None, spent=None, memos=[{**m, "drafts": None, "cost": None} for m in memos])
-    name = args.mask or args.pilot.stem
+    name = args.mask or args.pilot[0].stem
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     html = TEMPLATE.read_text(encoding="utf-8").replace("/*DATA*/", blob)
     html = html.replace("<title>Memo Review Desk</title>", f"<title>{args.title}</title>", 1)
@@ -152,9 +197,8 @@ def main() -> None:
     if args.blind_md:
         folder = OUT / "blind" / name
         folder.mkdir(parents=True, exist_ok=True)
-        for r in pilot["memos"]:
-            if r.get("run"):
-                (folder / f"{r['ticker']}.md").write_text(blind_markdown(r), encoding="utf-8")
+        for r in rows:
+            (folder / f"{r.get('label', r['ticker'])}.md").write_text(blind_markdown(r), encoding="utf-8")
         print(f"{folder} ({len(memos)} memos without the verifier's flags)")
 
 

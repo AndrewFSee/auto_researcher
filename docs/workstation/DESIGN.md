@@ -989,6 +989,239 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      `scripts/workstation.py` (`--no-valuation`), off in the library. Separately, "by"
      now marks a size only after a direction word ("fell by"), so "changes by k2r" keeps
      its sign. All seven tickers of the normalised set have the inputs as of 2026-10-15.
+     - Marks (2026-12-18, Version D: norm14, masked, flag-free copies, five-model jury;
+       the Version C page was not marked, since it held the same norm12 memos marked as
+       Version A the day before). 23/85 paragraphs not right (4 wrong), against 29/85 for
+       norm12: different drafts and a different day, so read it as no worse. Outside the
+       new section 19/71. What the price implies 0/7 not right; the cases 4/7 over, all
+       for the multiple. Drafters took every case P/E from the evidence, today's or the
+       year-ago one, so where the year-ago P/E was higher (INTU, SYK, MCK, LOW) no case
+       tested a de-rating: INTU's worst case was -3.5% at 45% volatility, SYK's +74% case
+       returned to a 48.4x set on charge-depressed earnings.
+     - Fixes. A set of cases none of which ends below today's P/E is now a blocking
+       `valuation_rejected`, and the task says to scale `pe_ttm` by a labelled assumption
+       when the evidence gives no lower multiple, and to say beside v4 when the year-ago
+       P/E was set on earnings that carried one-offs. Three defects were ours: "Credit
+       Karma is now [c5] of Consumer revenue" lost its figure, since "now" was not a slot
+       word (adverbs before an amount now are; a word on each side of the bracket is not
+       enough, as "10-Q [c5] sits beside" shows); n3 is now the change in net income from
+       excluding the one-offs (n1 less reported), since "the net effect on net income is
+       n3" read backwards with the old sign in five memos; and the beta reading no longer
+       invites "a negative beta reflects low correlation" (MCK wrong, CL and INTU over).
+       One drafter of the fresh run (PH, norm15, $3.25) wrote every figure as its metric
+       id ("Total debt was m12"), 33 of them, so a bare metric id in the prose is now
+       printed as its value; in a citation it stays.
+     - Marks (2026-12-19, Version E: norm16, masked, flag-free copies, five-model jury).
+       22/82 not right (3 wrong), against 23/85 for Version D. The price-implies
+       paragraphs 0/6 not right. Every memo had a case below today's P/E with no repair
+       needed, and no note asked for a de-rating; the cases were still 5/7 over, now for
+       other reasons: "would show this path" (the task's own words) overstates what one
+       quarter can establish (CTAS, MCK, PH); a held TTM margin that carries a one-off
+       assumes it recurs (CL's impairment); events the paths leave out (CTAS's fee, PH's
+       closed acquisition); SYK's +74% re-rating, though now labelled as resting on
+       different earnings bases. Two printing defects were ours: PH wrote context ids too
+       ("the recession nowcast reads x1"), marked wrong, so a bare context id now prints
+       (ratios as percentages, a percentile as an ordinal, "the 2nd percentile"); and a
+       value printed in the drafter's round brackets where the sentence needs it, "up
+       (18.0%)", "make up (41.2%) of", "today's (36.2x)", read as a negative or an aside in
+       five paragraphs, and "21.6x (21.6x)" as a repeat. The brackets now go after a word
+       that needs the value ("up", "and", "now", "the", "today's", "year-ago", "TTM") or a
+       figure and a comma, and a bracketed id that repeats the figure before it is
+       dropped; after a noun they stay as a gloss ("at the TTM rate (13.9%)").
+     - Task changes for the cases (norm20, $2.94): each case names early signs "consistent
+       with it", not proof, since one quarter cannot confirm a 12-month path; a case that
+       holds a margin carrying a one-off says it assumes the one-off recurs, or takes the
+       margin excluding the listed items (n1 over TTM revenue, which the valuation can
+       read); and only computed ids go where values belong, metrics and context readings
+       being written as figures. In the fresh run no memo said "would show", none wrote a
+       bare id, and CL's first case held the margin and P/E excluding its impairment.
+       The run also showed "today's" does not mark a needed value: "falls to 0.8 times
+       today's (k3x)" glosses the case's own P/E, and unbracketed it said today's P/E was
+       29.0x (CL), 26.6x (PH) and 13.2x (LOW). The words that drop brackets are now only
+       "up", "down", "and" and "now", and a figure and comma (articles too matched "D&A
+       (c6)"); every remaining match in the reply cache was checked by eye.
+     - Version F marks (norm21, blind, five-model jury): 21 of 87 paragraphs not right
+       (4 wrong), against 22 of 82 for E. The price-implies and cases paragraphs went
+       from 5 of 13 not right to 2 of 14, both in MCK, and both traced to our task
+       text: the drafter copied "n1 over TTM revenue" into the prose, which printed as
+       "the margin ... would be $4.62B over TTM revenue", and "the P/E falls below
+       today's by an assumed amount (k3x)" read 20.3x as the size of the fall. The
+       earnings-quality paragraphs are now the weakest (11 of 22, against 7 of 22), and
+       three of the four wrongs are the normalisation paragraph: a charge said to be
+       "left in" though it fell before the TTM window (CL), a three-column table row
+       read in the wrong order (PH), and an acquisition charge placed partly inside the
+       window (SYK). Listed one-offs are gated on their period; items the prose says
+       were left in are not.
+     - Fixes for F (norm22, $3.01): normalisation returns the net margin excluding the
+       listed items (n5, n1 over TTM revenue), and the task names n5 rather than the
+       phrase; a case's P/E is written as the level it ends at, not the size of a
+       change; an item the memo says it left in must have its period inside the TTM
+       window, and one before it is called outside the window; a table row with several
+       values is read in the order of its column headings. In the fresh run no memo had
+       the "over TTM revenue" or "assumed amount" wording, CL called the ERISA charge
+       outside the window, and SYK placed the Inari charge before it and took the H2
+       2025 impairments out beside the tariff gain. One printing fault followed: "k1m
+       (n5)" printed "21.7% (21.7%)", since the repeat check looked only at a written
+       figure before the bracket, not a computed id; it now drops a bracketed id whose
+       value equals the computed id before it (norm23, from the cache at $0).
+     - Version G marks (norm23): 35 of 85 not right (6 wrong), but the jury's notes now
+       give vote counts and resolve ties to the severer verdict; eight of the 35 were
+       ties in which "right" had as many votes. The paragraphs no task change touched went
+       from 8 of 45 to 22 of 39, so G is not comparable with F. Within G, the
+       earnings-quality paragraphs went from 11 of 22 to 6 of 23 and no normalisation
+       paragraph was wrong. Two case faults are ours: MCK held the margin excluding the
+       listed items (n5) at the reported P/E, though the P/E on those earnings is n2; and
+       INTU read the recurrence rule onto a case that takes the year-ago margin. Several
+       "unsure" marks came from table quotes that lack their column headings.
+     - Fixes for G (norm24, $3.41): the valuation rejects a case that takes the margin
+       excluding the listed items (n1 or n5) at the reported P/E unless the P/E is n2;
+       and the recurrence rule applies only to a case that holds today's TTM margin. In
+       the fresh run no case was rejected, every first case paired n5 with n2, and no
+       case said a year-ago margin assumes its items recur.
+     - Version H marks (norm24): 50 of 84 not right (5 wrong). The jury has grown
+       stricter each round on paragraphs no change touched: outside earnings quality,
+       valuation and the price section, 8 of 45 (F), 22 of 39 (G), 29 of 43 (H); the
+       valuation paragraph 0 of 6, 3 of 6, 6 of 6. Rates across F, G and H are not
+       comparable. The price section held (3 of 14) and no case was marked for pairing
+       n5 with the reported P/E. Three faults were ours: the review copies left out the
+       feed metrics' definitions, so "diluted", "total return", the beta benchmark and
+       annualisation read as unsupported (definitions now print beside each metric and
+       context reading); the Baa percentile reading said narrow spreads "leave more room
+       to widen than to narrow", which four memos repeated and the jury marked over (the
+       sentence is gone); and the recession reading called its value "now" though it
+       lags the memo by weeks (it now asks for its date).
+     - Drift check (Version I): the Version F memos, unchanged, under a new mask. The
+       jury marked 33 of 87 not right against 21 of 87 three rounds earlier; the two
+       sittings agreed on right or not right for 65 of 87 paragraphs, and 17 of the 22
+       changes went from right to over. Outside the changed sections the rate went from
+       8 of 45 to 17 of 45, and the valuation paragraph from 0 of 6 to 5 of 6. Part of
+       H's 50 of 84 is therefore the jury, not the memos, and versions are to be
+       compared only when marked in the same sitting. Two of the new overs on unchanged
+       text were already ours and fixed: the "room to widen" sentence (five paragraphs)
+       and style scores whose S&P 500 universe was in the definition the review copies
+       left out (six).
+     - Version J: the F and H memos on one page, shuffled and labelled CL-a, CL-b, marked
+       in one sitting (the review script now takes several pilots under --mask and
+       writes the label key outside the blind copies). F 25 of 87 not right (3 wrong), H
+       34 of 87 (1 wrong). The sections the F-to-H changes aimed at scored the same:
+       earnings quality 10 of 22 against 10 of 21, the price section 2 of 14 each. H's
+       extra marks are in sections no change touched (12 of 44 against 20 of 45), and
+       H was worse for six of seven tickers, a gap within reach of draft-to-draft
+       variance (each run redrafts every paragraph). The improvements read from
+       cross-sitting comparisons (earnings quality 11 of 22 in F to 6 of 23 in G) were
+       sitting noise. Common to both versions: rankings the evidence does not make
+       ("most direct", "largest", "main", "least quantified", about 13 paragraphs) and
+       table quotes without the headings that name their segment or period (about 10
+       marked unsure).
+     - Ranking rule (norm25, $3.27): the drafter may call a risk, exposure or item the
+       main, largest or most direct one only when the evidence sizes what it is ranked
+       against. The verifier's task had said a ranking "is not a problem"; it now marks
+       an unsized one over. The memo question still asks for "the main downside risks",
+       unchanged so that the plan and evidence stay as they were. In the fresh run the
+       openers of H ("Customer concentration is the main structural exposure", "Lending
+       and credit are the most direct exposures", "The largest swing factor") are gone,
+       and three memos (SYK, CL, PH) say the filings do not rank or size their risks
+       against one another; one superlative is left ("the largest change to the
+       balance sheet", PH), and five of seven risk headings still say "main" or "key".
+       One printing fault followed: an id named in a sentence and cited again after "was"
+       printed twice ("25.5% higher than it was 25.5%", PH); the citation is now dropped.
+       Version K puts these memos and H's on one page for one sitting.
+     - Version K marks (one sitting): H 32 of 87 not right (3 wrong), norm25 28 of 84 (1
+       wrong); over or wrong 24 against 17, unsure 8 against 11. The new set was better
+       for four tickers, level for two and worse for SYK, so the overall gap is not
+       conclusive. Paragraphs marked for an unsupported ranking went from six (five risk
+       paragraphs and MCK's customer concentration) to two (PH "the largest change to the
+       balance sheet", CTAS "less repeatable than pricing"). All 19 unsure marks are for
+       quotes whose subject, heading or period is not shown. For the new set's 11, the
+       filing text just before the quote holds most of what was missing ("Hill's ... in
+       the second quarter of 2026", "Orthopaedics net sales", the maturity table's
+       columns): the memo was right and the reviewer could not see why. SYK p4 is wrong
+       in both: 2025 impairments of $170M less $90M in the first half leave $80M inside
+       the window. MCK's $667M charge and $206M credit are fiscal 2025 items that both
+       versions date to fiscal 2026: the 10-K's "Fiscal 2025" heading ends passage 7.10
+       and the charge opens 7.11, so the splitter cut the date off.
+     - Fixes for K. (1) Each quote is shown with the filing's words just before it, in the
+       memo, the review page and the verifier's inputs (`gates.lead_in`: about 300
+       characters, back to 800 when neither they nor the quote hold a year). They are
+       shown, not counted as evidence for figures. Of 493 quotes in six of norm25b's runs
+       22 have none, because the quote opens its passage. (2) Each filing passage opens
+       with the last 300 characters of the one before (`tools/filings.with_lead`), so a
+       heading or sentence cut by the splitter stays with its text; the filing reads are
+       therefore new. (3) When an item is quoted for a fiscal year and for its first part,
+       the drafter lists the remainder if it lies inside the TTM window.
+     - Runs on a Claude plan (`batch --plan`, `subscription.py`): the same requests go
+       through `claude -p` on the signed-in plan, with no API key in its environment, no
+       tools, settings or memory, and the same reply cache. The JSON reply comes through a
+       tool call checked against the schema, not constrained decoding, and Claude Code
+       adds about 1,200 tokens of its own, so a set run this way is not identical in
+       method to one run through the API. The run stops at the plan's limit, or if a reply
+       reports paid extra usage, and a rerun picks up from the cache.
+     - First plan run (norm26): 45 calls in about 12 minutes, 27 points of the Pro plan's
+       five-hour window (32% to 59%) and 4 of its week, during its double-usage period.
+       MCK's $667M charge was dated to fiscal 2025, and the remainder rule was used for
+       SYK's special charges and MCK's restructuring. Reading it found five faults, fixed
+       before the jury saw it (norm27): six of seven failed quotes were verbatim but cited
+       to the wrong passage (the claim gate now moves a quote to the passage that holds
+       it, unless two other filings do); CTAS's margins printed as "0.51 against 0.50"
+       where the drafter wrote ids; "is c10 lower" printed "-37.7% lower"; raw context
+       readings were copied ("a percentile of 0.02"), so the drafter now sees each as
+       written; and SYK's first-half impairment was retrieved but not quoted, so the
+       filing reader is asked to quote a one-off's fiscal-year and year-to-date rows
+       together.
+       norm27 (30 calls, 15 replies reused): no blocking flags, three failed quotes in
+       the set, SYK's second-half 2025 items all listed as the fiscal year less the first
+       half, in the filing's own after-tax column where it has one. One miss was left in
+       for the jury: MCK's memo says the $667M charge has no stated period, though the
+       lead-in shown on the page ends "Fiscal 2025" (the drafter was not given it: see
+       the Version L marks).
+     - Version L puts norm25b and norm27 on one page for one sitting. Only norm27 shows
+       lead-ins, so the two sets can be told apart by format; "unsure" counts test the
+       lead-ins, the other counts test the memos. The page's shuffle had put norm27 first
+       for six of seven companies, so it now draws again until each version comes first
+       about equally often.
+     - Version L marks (2026-12-28, one sitting): not right 27/84 (norm25b) against 19/90
+       (norm27), z about 1.7, so not conclusive. Unsure 11 to 1 (the lead-ins work), over 15
+       to 7, wrong 1 to 11. The wrong counts do not compare: jurors could check norm27
+       against text norm25b does not show. Six of the 11 wrongs say the evidence lacks
+       something its lead-in gives (tax rates for INTU and LOW, SYK's first-half inventory
+       step-up and price line, MCK's fiscal year, CTAS's customer concentration). The cause
+       is ours: lead-ins go to the page and the verifier but `_claim_inputs` never passed
+       them to the drafter. Two more are INTU's EBITDA: `depreciation` falls back to the
+       bare `Depreciation` tag, so amortisation is left out for INTU, PH and MCK (the jury
+       caught only INTU). The other three are drafting: CL's $183M after-tax figure called
+       pre-tax, CL's add-back said to lift cash flow, MCK's growth drivers.
+     - Fixes for L (2026-12-28). `gates.with_lead_ins` puts each quote's lead-in on the claim:
+       the drafter reads it, a formula may use its figures (`f12["24%"]`), and the page names
+       it as a figure's source ("f12 text before the quote"). The drafter must look through
+       the quotes and lead-ins before it says something is missing.
+       `market.depreciation_and_amortization` replaces the shared `depreciation` item in the
+       memos: the largest total tag, unless it is no larger than one part; otherwise
+       depreciation plus amortisation, each concept's TTM built on its own. 79 of 619
+       companies tag no total (AVGO, ABBV, AMD, DHR and TMO among them, so EBITDA was too low in
+       earlier sets), and mixing tags had overstated others (ROK, COR). Where only
+       depreciation is tagged (ITW, GOOG) the metric says EBITDA may be too low.
+       `sec_fundamentals` is unchanged: its `capex_to_dep` factor has the same gap.
+     - norm28 (25 calls; the filing reading was reused) corrected all six false "not given"
+       statements. Two printing faults and "the workstation's metric" in CL's prose were
+       fixed and the set rerun as norm28b (4 calls). Version M puts norm27 and norm28b on one
+       page; both show lead-ins, so the format does not tell them apart.
+     - Version M marks (2026-12-28, one sitting, properly blind): not right 26/90 (norm27)
+       against 19/84 (norm28b), Fisher p 0.39, so the overall rate is not shown to have
+       moved. Wrong 13 to 3 (p 0.02), which is what the two fixes aimed at: no false "not given"
+       or EBITDA mark on norm28b. Over 12 to 15, unsure 1 each. By section, old then new:
+       business 7/15, 3/16; earnings quality 7/20, 6/21; balance 4/17, 4/15; risk 3/11,
+       0/10; valuation 2/8, 1/7; price 2/13, 4/13; review 1/6, 1/2. norm27's unchanged text went
+       from 19/90 in Version L to 26/90 here (8 paragraphs newly not right, 1 the other
+       way), so the jury was stricter again and rates compare only within a sitting.
+       The three wrongs are confirmed: CL sets the 420 bp cost bridge, which explains the
+       adjusted 60.6% to 60.1%, beside the GAAP 60.5% to 60.1%; MCK says remeasurement charges
+       lower the cash-flow ratio (they lower its denominator); PH expects tariff refunds in
+       other income after saying they were booked in cost of sales. The verifier's two
+       remaining flags were both on paragraphs the jury marked right.
+       Most of the 15 overs are in two groups: one-off lists without one stated rule for what
+       stays in (PH, SYK, MCK), and 12-month cases that clash with the rest of the memo (SYK,
+       PH, LOW, MCK). All sets since norm7 use the same seven companies, so none of this
+       shows how the memos do on companies the fixes were not written for.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

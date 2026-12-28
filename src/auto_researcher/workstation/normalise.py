@@ -15,9 +15,14 @@ tax, and the period it covers. Code:
 * flags a list of one kind, all charges or all gains (advisory: the list may be complete,
   but the memo should say the adjustment moves earnings one way only);
 * returns the after-tax items (o1, o2, ...), net income without them (n1), the P/E
-  without them (n2) and their net effect on net income (n3, positive when they raised
-  it) and, when an item was pre-tax, the tax rate applied (n4), as metrics the paragraphs
-  cite like calculations.
+  without them (n2), the change in net income from taking them out (n3, n1 less reported
+  net income: negative when they raised it) and, when an item was pre-tax, the tax rate
+  applied (n4), and the net margin without them on TTM revenue (n5), as metrics the
+  paragraphs cite like calculations. n3 was once the items' own effect (positive when they
+  raised earnings), and drafters wrote "the net effect on net income is n3", which read
+  backwards in five of seven valuation-set memos. n5 exists because the valuation task
+  once described that margin as "n1 over TTM revenue", and a drafter copied the phrase,
+  which printed as "the margin excluding them would be $4.62B over TTM revenue".
 
 A rejected item is a blocking flag: earnings without it would be wrong, so the repair
 must correct the item or drop it.
@@ -55,7 +60,7 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
 
     m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
     by_name = {m.name: m for m in metrics}
-    ni, pe = by_name.get("net_income_ttm"), by_name.get("pe_ttm")
+    ni, pe, rev = by_name.get("net_income_ttm"), by_name.get("pe_ttm"), by_name.get("revenue_ttm")
     if ni is None or ni.value is None:
         reject("normalisation", "there is no TTM net income to take the one-offs out of: leave normalisation empty")
         return [], flags
@@ -138,11 +143,18 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
                            [pe.id, ni.id, "n1"],
                            "Market cap / TTM net income without the one-offs (n1): the same market cap as pe_ttm.",
                            f"{pe.id} * {ni.id} / n1"))
-    out.append(_metric("n3", f"net effect of the listed one-offs ({label}) on TTM net income", net, "usd", ni, ids,
-                       "Positive: the one-offs raised reported net income, so reported P/E is lower than without "
-                       "them. Negative: they lowered it, so reported P/E is higher.",
-                       "".join(f" {'-' if v < 0 else '+'} {i}" for i, v in effects).lstrip(" +")))
+    out.append(_metric("n3", f"change in TTM net income from excluding the listed one-offs ({label})", -net, "usd",
+                       ni, ids,
+                       "n1 less reported net income. Negative: the one-offs raised reported net income, so "
+                       "excluding them lowers it and reported P/E is lower than without them. Positive: they "
+                       "lowered it, so reported P/E is higher.",
+                       "".join(f" {'+' if v < 0 else '-'} {i}" for i, v in effects).lstrip(" +")))
     if any(o.basis == "pre_tax" for o in norm.one_offs if o.id in ids):
         out.append(_metric("n4", "tax rate applied to the pre-tax one-offs", rate, "pct", ni, rate_used,
                            f"{rate_note[0].upper()}{rate_note[1:]}.", rate_formula))
+    if rev is not None and rev.value:
+        out.append(_metric("n5", f"net margin TTM excluding the listed one-offs ({label})", clean / rev.value, "pct",
+                           ni, [ni.id, rev.id, *ids],
+                           "TTM net income without the one-offs (n1) over TTM revenue: the net margin a case "
+                           "takes when it does not assume the one-offs recur.", f"n1 / {rev.id}"))
     return out, flags

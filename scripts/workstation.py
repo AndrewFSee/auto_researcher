@@ -6,6 +6,7 @@ Research workstation: a cited, gated memo on one company as of a date, for human
     python scripts/workstation.py memo WMT --as-of 2026-11-20               # full run (Claude)
     python scripts/workstation.py memo WMT --question "Earnings quality and leverage"
     python scripts/workstation.py batch AAPL JPM WMT --as-of 2026-11-20     # several memos, batch API (half price)
+    python scripts/workstation.py batch AAPL JPM --plan                     # on the Claude plan's usage, no API key
     python scripts/workstation.py runs                                      # list runs and decisions
     python scripts/workstation.py decide <run_id> approve_for_internal_use --notes "..."
 
@@ -106,14 +107,16 @@ def _client(env_file: Path):
 def cmd_batch(args) -> None:
     """Several memos through the Message Batches API (half price; each stage is one batch
     for all companies, so expect four or five batches of a few minutes to an hour each)."""
-    from auto_researcher.workstation.batch import Batcher, BatchLLM, ReplyCache
+    from auto_researcher.workstation.batch import BATCH_DISCOUNT, Batcher, BatchLLM, ReplyCache
+    from auto_researcher.workstation.subscription import PlanRunner
 
     as_of = date.fromisoformat(args.as_of)
     tickers = [t.upper() for t in args.tickers]
-    batcher = Batcher(_client(args.env_file), ReplyCache(), poll_seconds=args.poll)
+    batcher: Batcher | PlanRunner = (PlanRunner(ReplyCache(), parallel=args.parallel) if args.plan else
+                                     Batcher(_client(args.env_file), ReplyCache(), poll_seconds=args.poll))
     filings, metrics, hub = LakeFilings(), TickerLakeMetrics(), HubContext()
     draft = "orchestrator_draft"
-    llms = {t: BatchLLM(batcher, effort=args.effort,
+    llms = {t: BatchLLM(batcher, effort=args.effort, cost_factor=0.0 if args.plan else BATCH_DISCOUNT,
                         models={draft: MODELS_BY_NAME[args.draft_model]} if args.draft_model else None,
                         efforts={draft: args.draft_effort} if args.draft_effort else None) for t in tickers}
 
@@ -144,14 +147,17 @@ def cmd_batch(args) -> None:
         print(f"{t:6s} {folder.name}  {len(packet.paragraphs):2d} paragraphs  {len(packet.flags)} flags "
               f"({len(blocking)} blocking{': ' + ', '.join(blocking) if blocking else ''})  ${cost:.2f}")
     total = sum(r["cost"] for r in rows)
-    print(f"total ${total:.2f} at batch prices over {len(batcher.batches)} batches: "
-          f"{[(b['requests'], b['seconds']) for b in batcher.batches]}")
+    if isinstance(batcher, PlanRunner):
+        print(f"{len(batcher.batches)} calls on the Claude plan, no API cost; plan usage now {batcher.usage()}")
+    else:
+        print(f"total ${total:.2f} at batch prices over {len(batcher.batches)} batches: "
+              f"{[(b['requests'], b['seconds']) for b in batcher.batches]}")
     out = Path(args.runs).parent / "pilots" / f"{as_of}_{len(tickers)}{'_' + args.label if args.label else ''}.json"
     if out.exists():   # an earlier pilot's summary (its review page reads it): keep it
         out = out.with_name(f"{out.stem}_{datetime.now():%Y%m%d%H%M}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"as_of": as_of.isoformat(), "question": args.question, "memos": rows,
-                               "batches": batcher.batches, "cost": total}, indent=1), encoding="utf-8")
+                               "batches": batcher.batches, "cost": total, "plan": args.plan}, indent=1), encoding="utf-8")
     print(f"summary: {out}")
 
 
@@ -197,6 +203,9 @@ def main() -> None:
     b.add_argument("--horizon", default="12m")
     b.add_argument("--effort", default="high", choices=["low", "medium", "high"])
     b.add_argument("--poll", type=float, default=30.0, help="seconds between batch status checks")
+    b.add_argument("--plan", action="store_true",
+                   help="run on the signed-in Claude plan through Claude Code (claude -p) instead of the API")
+    b.add_argument("--parallel", type=int, default=4, help="with --plan, calls at a time")
     b.add_argument("--label", default="", help="suffix for the pilot summary's file name")
     b.add_argument("--draft-model", choices=sorted(MODELS_BY_NAME), help="model for the draft only")
     b.add_argument("--draft-effort", choices=["low", "medium", "high"], help="effort for the draft only")

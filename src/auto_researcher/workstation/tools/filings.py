@@ -12,6 +12,7 @@ The lake starts in 2018: earlier as-of dates find nothing and are flagged missin
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from ..schemas import Document
 
 LAKE = Path(__file__).resolve().parents[5] / "sentiq" / "data" / "lake" / "items" / "src=edgar_periodic"   # sibling project
 PASSAGE_CHARS = 2500
+LEAD_CHARS = 300      # of the passage before, repeated at the start of the next
 LOOKBACK_DAYS = 500   # enough to reach the last 10-K from any date
 SECTION_TITLES = {
     "10-K": {"1": "Item 1 Business", "1A": "Item 1A Risk Factors", "7": "Item 7 MD&A", "7A": "Item 7A Market Risk"},
@@ -53,8 +55,23 @@ def passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
     return [" ".join(p.split()) for p in out if p.strip()]
 
 
+def with_lead(parts: list[str], chars: int = LEAD_CHARS) -> list[str]:
+    """Each passage after the first opens with the end of the one before it. A cut often
+    falls after a heading or inside a sentence: McKesson's 10-K lists its $667 million
+    charge under "Fiscal 2025", the heading ended one passage and the charge opened the
+    next, and four memos dated it to fiscal 2026."""
+    out = parts[:1]
+    for before, p in zip(parts, parts[1:]):
+        tail = before[-chars:]
+        if len(before) > chars:
+            stop = re.search(r"(?<=[.;:!?])\s+", tail[:chars // 2])   # from a sentence's start if one is near
+            tail = tail[stop.end():] if stop else tail[tail.find(" ") + 1:]
+        out.append(f"{tail} {p}")
+    return out
+
+
 class LakeFilings:
-    version = "sentiq-lake-1"
+    version = "sentiq-lake-2"
 
     def __init__(self, lake: Path = LAKE) -> None:
         self.lake = lake
@@ -91,7 +108,7 @@ class LakeFilings:
             parts = [(k, titles.get(k, k), f["text"][a:b]) for k, (a, b) in sorted(spans.items())] \
                 or [("full", None, f["text"])]
             for key, title, body in parts:
-                for n, p in enumerate(passages(body), 1):
+                for n, p in enumerate(with_lead(passages(body)), 1):
                     docs.append(Document(doc_id=f"{f['form']}:{f['accession']}#{key}.{n}", ticker=ticker,
                                          form=f["form"], filed=filed, section=title, text=p))
         return docs

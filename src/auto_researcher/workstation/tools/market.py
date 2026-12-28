@@ -73,8 +73,13 @@ MIXED_METRICS = {"market_cap", "pe_ttm", "ev_to_ebitda", "fcf_yield"}   # last c
 # Given to the drafter with the metric (``Metric.definition``) where the catalogue line
 # alone invites a misreading.
 READINGS: dict[str, str] = {
-    "beta_252d": ("Beta is correlation times the ratio of the stock's volatility to SPY's: a low beta can go with "
-                  "high volatility when correlation is low. It is not a measure of total risk."),
+    # The old reading ("a low beta can go with high volatility when correlation is low") was
+    # turned into "a beta of -0.25 reflects low correlation" (MCK, marked wrong; CL, INTU over
+    # in the valuation set): beta alone does not give correlation.
+    "beta_252d": ("Beta is the stock's covariance with SPY divided by SPY's variance. On its own it does not give "
+                  "the correlation, which needs both volatilities over the same 252 days. A negative beta means the "
+                  "stock tended to move against SPY, not that it moved independently of it. It is not a measure "
+                  "of total risk."),
     "pe_ttm": "A one-off gain raises net income and so lowers P/E; a one-off charge raises it.",
     "ev_to_ebitda": "A one-off gain in operating income raises EBITDA and so lowers EV/EBITDA.",
     "return_12m": "A price return alone does not show whether the valuation multiple changed.",
@@ -87,6 +92,9 @@ READINGS: dict[str, str] = {
 # only the data public then.
 PAST_METRICS = ("gross_margin", "operating_margin", "net_margin", "pe_ttm", "ev_to_ebitda", "fcf_yield")
 PAST_DAYS = 365
+EBITDA_METRICS = {"ebitda_ttm", "net_debt_to_ebitda", "ev_to_ebitda"}
+DEPRECIATION_ONLY = ("The filing data for this company gives depreciation but no separate amortisation, so EBITDA may "
+                     "be too low.")
 MARGIN_ITEMS = {"gross_margin": ("gross_profit", "revenue"), "operating_margin": ("operating_income", "revenue"),
                 "net_margin": ("net_income", "revenue")}
 
@@ -197,13 +205,79 @@ def total_debt(raw: pd.DataFrame, as_of: date) -> Point | None:
     return Point(float(sum(val[n] for n in used)), end.date(), max(filed[n] for n in used).date())
 
 
+DNA_TOTAL = ("DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
+             "DepreciationAmortizationAndAccretionNet")
+DNA_DEPRECIATION = "Depreciation"
+DNA_AMORTISATION = ("AdjustmentForAmortization", "AmortizationOfIntangibleAssets")
+
+
+def depreciation_and_amortization(raw: pd.DataFrame, symbol: str) -> tuple[pd.DataFrame, set[date]]:
+    """TTM depreciation and amortisation, in ``build_pit_table``'s columns, and the period
+    ends for which only depreciation is tagged.
+
+    ``sec_fundamentals.ITEMS["depreciation"]`` takes the first of several concepts and ends
+    with bare ``Depreciation``, so EBITDA left out amortisation wherever no total is tagged
+    (INTU: $187M of $846M; 79 of 619 companies, AVGO, ABBV, TMO and AMD among them) or where
+    the first total covers less than another (MCK: $287M of $729M). Here each concept gets
+    its own TTM, so one TTM never mixes concepts, and for each period:
+
+    * the largest total, unless it is no larger than one part alone (NDSN tags its
+      amortisation as the total); then, or with no total,
+    * depreciation plus amortisation (the cash-flow add-back or intangibles, the larger).
+
+    A 10-Q may tag less than the 10-K does: a period read from other concepts than a period
+    in the 400 days before it, and worth under three quarters of that one, is dropped, so
+    ``matched`` falls back to the fuller one. A fall within the same concepts stands (CPRI
+    sold a business).
+    That module is left unchanged because earlier studies depend on it."""
+    by: dict[str, pd.DataFrame] = {}
+    for concept in (*DNA_TOTAL, DNA_DEPRECIATION, *DNA_AMORTISATION):
+        g = raw[(raw["taxonomy"] == "us-gaap") & (raw["concept"] == concept) & (raw["unit"] == "USD")
+                & raw["form_type"].isin(FORMS) & raw["value"].notna() & raw["filed_date"].notna()]
+        if g.empty:
+            continue
+        rows = pd.DataFrame({"symbol": symbol, "item": "depreciation", "concept": concept, "priority": 0,
+                             "start": g["start_date"].to_numpy(), "end": g["end_date"].to_numpy(),
+                             "value": g["value"].astype(float).to_numpy(), "filed": g["filed_date"].to_numpy(),
+                             "accn": g["accession_number"].to_numpy()})
+        for col in ("start", "end", "filed"):
+            rows[col] = pd.to_datetime(rows[col]).astype("datetime64[ns]")
+        by[concept] = build_pit_table(rows[FACT_COLUMNS]).set_index("period_end")
+    out: list[dict] = []
+    alone: set[date] = set()
+    for end in sorted({e for t in by.values() for e in t.index}):
+        at = {c: (float(t.at[end, "value"]), t.at[end, "available_date"]) for c, t in by.items() if end in t.index}
+
+        total, dep, amort = (max(((*at[n], n) for n in names if n in at), default=None)
+                             for names in (DNA_TOTAL, (DNA_DEPRECIATION,), DNA_AMORTISATION))
+        part = max((x[0] for x in (dep, amort) if x), default=0.0)
+        if total and (total[0] > part * 1.001 or not (dep and amort)) and total[0] >= part:
+            value, filed, read = total
+        elif dep:
+            value = dep[0] + (amort[0] if amort else 0.0)
+            filed = max(dep[1], amort[1]) if amort else dep[1]
+            read = f"{dep[2]}+{amort[2]}" if amort else dep[2]
+        else:
+            continue   # amortisation alone
+        if any(read != r["read"] and value < 0.75 * r["value"]
+               and end - r["period_end"] <= pd.Timedelta(days=400) for r in out):
+            continue
+        if dep and not amort and not (total and total[0] >= part):
+            alone.add(end.date())
+        out.append({"symbol": symbol, "item": "depreciation", "period_end": end, "available_date": filed,
+                    "value": value, "read": read})
+    cols = ["symbol", "item", "period_end", "available_date", "value"]
+    return pd.DataFrame(out, columns=cols), alone
+
+
 class TickerLakeMetrics:
-    version = "tickerlake-1"
+    version = "tickerlake-2"
 
     def __init__(self, root: Path = TICKERLAKE) -> None:
         self.root = root
         self._tables: dict[str, pd.DataFrame] = {}
         self._raw: dict[str, pd.DataFrame] = {}
+        self._depreciation_only: dict[str, set[date]] = {}
         self._splits: dict[str, pd.Series] = {}
 
     def available(self) -> dict[str, str]:
@@ -215,8 +289,13 @@ class TickerLakeMetrics:
             path = self.root / "filings_facts" / f"sym_{symbol}.parquet"
             raw = pd.read_parquet(path) if path.exists() else pd.DataFrame(columns=["form_type", "value", "filed_date"])
             self._raw[symbol] = raw
-            self._tables[symbol] = build_pit_table(facts_frame(raw, symbol)) if len(raw) else pd.DataFrame(
-                columns=["symbol", "item", "period_end", "available_date", "value"])
+            table = pd.DataFrame(columns=["symbol", "item", "period_end", "available_date", "value"])
+            if len(raw):
+                table = build_pit_table(facts_frame(raw, symbol))
+                dna, self._depreciation_only[symbol] = depreciation_and_amortization(raw, symbol)
+                table = table[table["item"] != "depreciation"]
+                table = pd.concat([table, dna], ignore_index=True) if len(dna) else table
+            self._tables[symbol] = table
         return self._tables[symbol]
 
     def prices(self, symbols: list[str], as_of: date, years: int = 2) -> pd.DataFrame:
@@ -278,7 +357,10 @@ class TickerLakeMetrics:
         if {"pe_ttm", "market_cap"} & set(names):
             out.append(self._metric(f"m{len(names) + len(past) + 1}", "net_income_ttm", "net_income_ttm",
                                     values.get("net_income_ttm"), as_of))
-        return out
+        alone = {e.isoformat() for e in self._depreciation_only.get(ticker, ())}
+        return [m.model_copy(update={"definition": f"{m.definition} {DEPRECIATION_ONLY}"})
+                if m.name.removesuffix("_1y_ago") in EBITDA_METRICS and m.snapshot_id.rsplit("@", 1)[-1] in alone else m
+                for m in out]
 
     def _margin_year_before(self, ticker: str, name: str, now: tuple[float, date, date, str] | None,
                             as_of: date) -> tuple[float, date, date, str] | None:

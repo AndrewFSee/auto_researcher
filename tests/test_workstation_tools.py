@@ -15,7 +15,7 @@ import pytest
 
 from auto_researcher.workstation.claude import PREAMBLE, ClaudeLLM, LLMError, render_inputs, strict_schema
 from auto_researcher.workstation.schemas import DraftMemo, Plan, ResearchNotes
-from auto_researcher.workstation.tools.filings import LakeFilings, passages
+from auto_researcher.workstation.tools.filings import LakeFilings, passages, with_lead
 from auto_researcher.workstation.tools.hub import HubContext
 from auto_researcher.workstation.tools.market import TickerLakeMetrics
 
@@ -109,6 +109,17 @@ def test_passages_cut_at_lines_and_keep_all_text():
     ps = passages(text, size=1000)
     assert all(len(p) <= 1000 for p in ps) and len(ps) > 10
     assert " ".join(ps) == " ".join(text.split())
+
+
+def test_a_passage_opens_with_the_end_of_the_one_before():
+    # The cut fell after "Fiscal 2025", and four MCK memos dated the charge to fiscal 2026.
+    parts = ["Long text about something else. " * 20 + "See Financial Note 3. Fiscal 2025 \u2022", "SDG&A includes charges of $667 million."]
+    first, second = with_lead(parts)
+    assert first == parts[0]
+    assert second.endswith("Fiscal 2025 \u2022 SDG&A includes charges of $667 million.")
+    assert second.startswith("Long text") and len(second) <= 300 + 1 + len(parts[1])
+    assert with_lead(["Short heading", "Text."]) == ["Short heading", "Short heading Text."]
+    assert with_lead([]) == []
 
 
 def _lake(tmp_path):
@@ -330,3 +341,39 @@ def test_share_counts_are_put_on_the_split_basis_of_the_prices(tmp_path):
     assert now["market_cap"][0] == pytest.approx(now["price"][0] * 20e6)
     assert then["market_cap"][0] == pytest.approx(then["price"][0] * 20e6)   # 10M before the split = 20M now
     assert now["share_count_change_1y"][0] == pytest.approx(0.0)              # not +100%
+
+
+def test_ebitda_counts_amortisation_however_the_filing_tags_it(tmp_path):
+    from auto_researcher.workstation.tools.market import DEPRECIATION_ONLY, depreciation_and_amortization
+    _tickerlake(tmp_path)
+    base = _facts()
+    da = base["concept"] == "DepreciationDepletionAndAmortization"   # FY2025: 55
+
+    def ebitda(**tags):
+        """FY2025 EBITDA over operating income of 165, with these tags (in millions)."""
+        extra = [base[da & (base["end_date"] == "2025-12-31")].assign(concept=c, value=v * 1e6) for c, v in tags.items()]
+        pd.concat([base[~da], *extra]).to_parquet(tmp_path / "filings_facts" / "sym_ACME.parquet")
+        m = {x.name: x for x in TickerLakeMetrics(tmp_path).metrics("ACME", ["ebitda_ttm", "ev_to_ebitda"], date(2026, 3, 31))}
+        assert (DEPRECIATION_ONLY in m["ebitda_ttm"].definition) == (DEPRECIATION_ONLY in m["ev_to_ebitda"].definition)
+        return round(m["ebitda_ttm"].value / 1e6 - 165), DEPRECIATION_ONLY in m["ebitda_ttm"].definition
+
+    # INTU: no total, and the cash-flow add-back covers more than intangibles.
+    assert ebitda(Depreciation=187, AdjustmentForAmortization=659, AmortizationOfIntangibleAssets=485) == (846, False)
+    # MCK: the first total covers less than the second.
+    assert ebitda(DepreciationDepletionAndAmortization=287, DepreciationAndAmortization=729, Depreciation=256,
+                  AdjustmentForAmortization=473) == (729, False)
+    # SYK: the total holds more than the two parts; NDSN: the "total" is the amortisation alone.
+    assert ebitda(DepreciationDepletionAndAmortization=1570, Depreciation=461, AdjustmentForAmortization=732) == (1570, False)
+    assert ebitda(DepreciationDepletionAndAmortization=77, Depreciation=68, AdjustmentForAmortization=77) == (145, False)
+    # Depreciation alone is used, and the metric says so.
+    assert ebitda(Depreciation=317) == (317, True)
+
+    # A later period read from fewer tags falls back to the fuller one; a fall in the same tag stands.
+    def flow(concept, value, year):
+        return base[da & (base["end_date"] == "2025-12-31")].assign(
+            concept=concept, value=value, start_date=f"{year}-01-01", end_date=f"{year}-12-31", filed_date=f"{year + 1}-02-20")
+    full = [flow("Depreciation", 100.0, 2024), flow("AdjustmentForAmortization", 300.0, 2024)]
+    thin, _ = depreciation_and_amortization(pd.concat([*full, flow("Depreciation", 100.0, 2025)]), "ACME")
+    assert thin["value"].tolist() == [400.0]
+    sold, _ = depreciation_and_amortization(pd.concat([flow("Depreciation", 100.0, 2024), flow("Depreciation", 50.0, 2025)]), "ACME")
+    assert sold["value"].tolist() == [100.0, 50.0]

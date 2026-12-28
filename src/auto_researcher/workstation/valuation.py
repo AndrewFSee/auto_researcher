@@ -20,6 +20,17 @@ what each path requires and what would show it happening.
 
 A formula that fails, a value out of range, or a memo that leaves the figures out of its
 prose is a blocking flag, so the repair corrects the valuation or the paragraphs.
+
+So is a set of cases none of which takes the P/E below today's. Drafters took every case
+multiple from the evidence, today's P/E or the year-ago one, so where the year-ago P/E
+was higher no case tested a de-rating: the jury marked the cases of INTU (worst case
+-3.5% at 45% volatility), SYK (+74% back to 48.4x) and LOW over, 3 of the 4 cases
+paragraphs it marked not right in the valuation set.
+
+So is a case that takes the margin excluding the listed one-offs (n1 or n5) at the
+reported P/E. Market cap over earnings without the one-offs is n2, not pe_ttm: MCK held
+n5 at the reported 25.4x, against 24.9x on those earnings, and its path quietly assumed
+a re-rating (marked over in the Version G review).
 """
 
 from __future__ import annotations
@@ -136,6 +147,8 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
 
     if not 2 <= len(val.cases) <= 3:
         reject("valuation", f"give two or three cases, not {len(val.cases)}")
+    pe_now = by_name.get("pe_ttm")
+    multiples: list[float] = []
     for i, case in enumerate(val.cases[:3]):
         k = CASE_IDS[i]
         label = f"{k} ({case.name})"
@@ -148,6 +161,13 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
         if g is None or m is None or x is None:
             continue
         (gv, gu), (mv, mu), (xv, xu) = g, m, x
+        multiples.append(xv)
+        if (pe_now is not None and pe_now.id in xu and "n2" not in xu
+                and {"n1", "n5"} & {u for u in mu if u in m_by_id}):
+            reject(k, f"{label}: the margin excludes the listed one-offs ({case.net_margin}) but the P/E is the "
+                      f"reported one ({case.pe}), so holding it assumes a re-rating. The P/E on earnings without "
+                      f"the one-offs is n2: use n2, or scale it (n2 * 0.8), with that margin")
+            continue
         earnings = rev.value * (1 + gv) * mv
         if earnings <= 0:
             reject(k, f"{label}: net income of {earnings / 1e6:,.0f}M is not positive, so a P/E gives it no value")
@@ -166,6 +186,11 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
                     f"{k}e x {k}x / market cap - 1: the change in market value the case implies over 12 months, "
                     "before dividends and buybacks.", f"{k}e * {k}x / {cap.id} - 1"),
         ]
+    if (len(multiples) == len(val.cases) and pe_now is not None and pe_now.value is not None and pe_now.value > 0
+            and all(x >= pe_now.value * 0.995 for x in multiples)):
+        reject("valuation", f"no case takes the P/E below today's {pe_now.value:.1f}x ({pe_now.id}): make one "
+                            "case a lower multiple, such as the named-risk case, from the evidence where it gives "
+                            f"one, or else as an assumption the memo calls one ({pe_now.id} * 0.8, say)")
     return out, flags
 
 

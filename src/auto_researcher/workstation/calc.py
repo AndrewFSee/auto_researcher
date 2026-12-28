@@ -9,7 +9,8 @@ A draft may declare calculations (``schemas.Calculation``): a formula over
   ``* 1e9``). Written with its unit (``f6["$4.6 billion"]``) it must match the quote's
   unit too and comes back in natural units (4.6e9). The quote is read as the number gate
   reads sources (``gates.source_numbers``), so a table's small cells count: ``f8["9"]``
-  or ``f8["(9)"]`` is the 9 in "Gain on sale of businesses (1) (9) (253)", returned as 9;
+  or ``f8["(9)"]`` is the 9 in "Gain on sale of businesses (1) (9) (253)", returned as 9.
+  A number in the filing's text shown before a quote (``gates.lead_in``) counts too;
 * numeric constants (unit scales, counts such as 4 quarters), visible in the formula;
 
 with ``+ - * /``, parentheses, unary minus and ``abs``, ``min``, ``max``. The formula is
@@ -25,7 +26,7 @@ from datetime import date
 
 import re
 
-from .gates import Number, numbers_in, source_numbers
+from .gates import Number, before, numbers_in, source_numbers
 from .schemas import Calculation, Claim, ContextItem, Metric
 
 FUNCTIONS: dict[str, Callable[..., float]] = {"abs": lambda x: abs(x), "min": lambda *a: min(a),
@@ -69,8 +70,9 @@ def evaluate(expr: str, metrics: dict[str, Metric], context: dict[str, ContextIt
             raise CalcError(f"{written!r} is not a number")
         w = want[0]
         bare = not w.suffix and "$" not in written
-        for q in claim.evidence:
-            for n in source_numbers(q.quote):
+        # The quotes first, then the filing's text shown before each.
+        for text in [q.quote for q in claim.evidence] + [t for t in map(before, claim.evidence) if t]:
+            for n in source_numbers(text):
                 if n.raw == w.raw and (bare or n.value == w.value):
                     used.append(f"{cid}[{written}]")
                     return n.raw if bare else n.value

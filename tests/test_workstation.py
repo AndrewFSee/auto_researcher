@@ -11,11 +11,11 @@ from datetime import date
 
 import pytest
 
-from auto_researcher.workstation import Request, Workstation, to_markdown
+from auto_researcher.workstation import Request, Workstation, gates, to_markdown
 from auto_researcher.workstation.gates import check_lookahead, numbers_in
 from auto_researcher.workstation.llm import ScriptedLLM
 from auto_researcher.workstation.runs import record_decision, save_run
-from auto_researcher.workstation.schemas import ContextItem, Document, Flag, Metric
+from auto_researcher.workstation.schemas import ContextItem, Document, Flag, Metric, ResearchNotes
 from auto_researcher.workstation.state import WorkflowState
 from auto_researcher.workstation.tools.fixtures import FixtureContext, FixtureFilings, FixtureMetrics
 
@@ -746,8 +746,8 @@ def test_one_offs_are_taxed_signed_and_taken_out_of_ttm_net_income():
                             tax_rate='f3["25.0%"]')
     assert flags == []
     assert got["o1"].value == pytest.approx(75e6) and got["o2"].value == pytest.approx(50e6)
-    assert got["n3"].value == pytest.approx(-25e6)            # the charge outweighs the gain: earnings were lowered
-    assert got["n1"].value == pytest.approx(635e6)
+    assert got["n3"].value == pytest.approx(25e6)             # the charge outweighs the gain: excluding both raises earnings
+    assert got["n1"].value == pytest.approx(635e6) and got["n3"].value == pytest.approx(got["n1"].value - 610e6)
     assert got["n2"].value == pytest.approx(20.0 * 610 / 635)  # same market cap, cleaner earnings: a lower P/E
     assert "quoted" in got["n1"].definition and got["o1"].snapshot_id == 'calc:f1[100];f3[25.0%]'
     assert got["n4"].value == pytest.approx(0.25) and got["n4"].snapshot_id == 'calc:f3[25.0%]'
@@ -800,7 +800,19 @@ def test_normalised_figures_show_their_formulas():
     assert {k: m.source for k, m in got.items()} == {
         "o1": 'normalisation: (f1["100"] * 1e6) * (1 - 0.21)', "o2": 'normalisation: f2["50"] * 1e6',
         "n1": "normalisation: m10 + o1 - o2", "n2": "normalisation: m11 * m10 / n1",
-        "n3": "normalisation: - o1 + o2", "n4": "normalisation: 0.21"}
+        "n3": "normalisation: o1 - o2", "n4": "normalisation: 0.21"}
+
+
+def test_the_margin_excluding_one_offs_is_computed_when_revenue_is_known():
+    # The task once called it "n1 over TTM revenue", and a drafter copied the phrase into the memo.
+    from auto_researcher.workstation.normalise import normalise
+    from auto_researcher.workstation.schemas import Normalisation
+    norm = Normalisation.model_validate({"one_offs": [_one_off("o1", 'f1["100"] * 1e6')]})
+    claims = {"f1": _claim("Impairment.", "an impairment charge of $100 million", doc=TEN_K, cid="f1")}
+    rev = metric("m20", "revenue_ttm", 4.2e9, "usd", as_of=date(2025, 12, 31))
+    got = {m.id: m for m in normalise(norm, [NI, PE, rev], [], claims, {TEN_K.doc_id: TEN_K}, AS_OF)[0]}
+    assert got["n5"].value == pytest.approx(got["n1"].value / 4.2e9) and got["n5"].unit == "pct"
+    assert got["n5"].source == "normalisation: n1 / m20" and got["n5"].snapshot_id == "calc:m10;m20;o1"
 
 
 def test_a_list_of_charges_only_or_gains_only_is_named_and_flagged_but_does_not_block():
@@ -844,14 +856,14 @@ def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
         para("s", "OPHC had most of net sales (share: c1), and the P/E excluding the listed items (n2) compares "
                   "with 20.0x reported (m11).", [], ["c1", "n2", "m11"]),
         para("s", "The P/E excluding the listed items is 17.7x (n2).", [], ["n2"]),   # already stated: id dropped
-        para("s", "Reported P/E is m11.", [], ["m11"]),                                # not computed: the drafter sees it
+        para("s", "Reported P/E is m11.", [], ["m11"]),                    # the drafter sees it, but a bare id is printed too
         para("s", "Elsewhere 77.6% is a match by chance. OPHC had the share in c1.", [], ["c1"]),  # another sentence
         para("s", "The P/E is 17.7x (0.5, n2), and the share grew (c1) from 70%.", [], ["n2", "c1"])]))
     shown = print_values(memo, req, {}, [calc, n2, PE], [])
     assert [p.text for p in shown.paragraphs] == [
         "OPHC had most of net sales (share: 77.6%), and the P/E excluding the listed items (17.7x) "
         "compares with 20.0x reported (m11).",
-        "The P/E excluding the listed items is 17.7x.", "Reported P/E is m11.",
+        "The P/E excluding the listed items is 17.7x.", "Reported P/E is 20.0x.",
         "Elsewhere 77.6% is a match by chance. OPHC had the share in 77.6%.",
         "The P/E is 17.7x (0.5), and the share grew 77.6% from 70%."]
     assert [p.metric_ids for p in shown.paragraphs][1] == ["n2"]   # the evidence still lists it
@@ -891,12 +903,47 @@ def test_code_puts_a_computed_value_in_place_of_its_id_in_the_prose():
     memo = DraftMemo.model_validate(draft([para("s", "Operating margin was 27.4% [m4, m33], a rise of [c2] in percentage "
                                                      "points. Cash flow is still [c4] times net income, and the P/E is "
                                                      "[n2, m11]. The P/E is 17.7x [m11, n2]. Payouts were 0.78 of free "
-                                                     "cash flow [f1][c8]. Margins rose faster than sales [c2].", [],
+                                                     "cash flow [f1][c8]. Margins rose faster than sales [c2]. Payouts are now "
+                                                     "[c8] of free cash flow. The stock trades at m11 earnings (m11), against "
+                                                     "m11, [m11].", [],
                                                 ["m4", "m33", "c2", "c4", "n2", "m11", "c8"])]))
     shown = print_values(memo, req, {}, [*margins, change, cover, n2, PE, payout], [])
     assert shown.paragraphs[0].text == ("Operating margin was 27.4% [m4, m33], a rise of +1.3 points. Cash flow is "
                                         "still 1.04x net income, and the P/E is 17.7x [m11]. The P/E is 17.7x [m11]. "
-                                        "Payouts were 0.78 of free cash flow [f1]. Margins rose faster than sales.")
+                                        "Payouts were 0.78 of free cash flow [f1]. Margins rose faster than sales. Payouts are now "
+                                        "0.78 of free cash flow. The stock trades at 20.0x earnings (m11), "
+                                        "against 20.0x, [m11].")
+
+
+def test_values_the_sentence_needs_print_without_brackets_and_context_ids_print_too():
+    # The valuation set's jury read "up (18.0%)" and "make up (41.2%) of" as negatives or
+    # asides, and "21.6x (21.6x)" as a repeat; PH wrote "the recession nowcast reads x1".
+    from auto_researcher.workstation.packet import print_values
+    from auto_researcher.workstation.schemas import ContextItem, DraftMemo
+    up = metric("c3", "change in interest expense", 0.18, "pct").model_copy(update={"snapshot_id": "calc:f1[1,528]"})
+    share = metric("c9", "share of debt due within a year", 0.412, "pct").model_copy(update={"snapshot_id": "calc:m10"})
+    ref = metric("v4", "reference P/E", 21.6, "x").model_copy(update={"snapshot_id": "calc:m23"})
+    held = metric("k1m", "net margin", 0.412, "pct").model_copy(update={"snapshot_id": "calc:n5"})
+    ctx = [ContextItem(id="x1", name="recession_probability", value=0.0426, unit="ratio", as_of=AS_OF, source="s"),
+           ContextItem(id="x3", name="baa_spread_bps", value=144.0, as_of=AS_OF, source="s"),
+           ContextItem(id="x4", name="baa_spread_percentile", value=0.0199, unit="ratio", as_of=AS_OF, source="s")]
+    memo = DraftMemo.model_validate(draft([para("s", "Interest rose to $1,528M, up (c3). Changes were c3, (c9) and (c3), or of (c3), (c9). These notes make up (c9) of "
+                                                     "debt. Set against the year-ago P/E of 21.6x (v4), at the "
+                                                     "reference rate (c3). The nowcast reads x1; the Baa spread is x3 "
+                                                     "basis points, at the x4 percentile (x3). It falls to 0.8 times today's (v4), "
+                                                     "net of D&A (c3). It holds at k1m (c9), not c3 (c9).", [],
+                                                ["c3", "c9", "v4", "k1m"])]))
+    shown = print_values(memo, Request(ticker="ACME", as_of=AS_OF, question="q"), {}, [up, share, ref, held], ctx)
+    assert shown.paragraphs[0].text == ("Interest rose to $1,528M, up 18.0%. Changes were 18.0%, 41.2% and 18.0%, or of 18.0%, 41.2%. These notes make up 41.2% of debt. Set "
+                                        "against the year-ago P/E of 21.6x, at the reference rate (18.0%). The "
+                                        "nowcast reads 4.3%; the Baa spread is 144 basis points, at the 2nd "
+                                        "percentile (x3). It falls to 0.8 times today's (21.6x), net of D&A (18.0%). "
+                                        "It holds at 41.2%, not 18.0% (41.2%).")
+    # An id named in the sentence and cited after "was" printed twice ("25.5% higher than it was 25.5%", PH).
+    memo = DraftMemo.model_validate(draft([para("s", "The multiple is c3 higher than it was [m34, c3]. A year ago it "
+                                                     "was [c9].", [], ["c3", "c9"])]))
+    shown = print_values(memo, Request(ticker="ACME", as_of=AS_OF, question="q"), {}, [up, share], ctx)
+    assert shown.paragraphs[0].text == "The multiple is 18.0% higher than it was [m34]. A year ago it was 41.2%."
 
 
 def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():
@@ -908,13 +955,16 @@ def test_a_memo_that_cites_normalised_earnings_by_id_shows_their_values():
     p = para("Earnings quality", "Excluding the listed items, the P/E is n2 against 20.0x reported (m11); the "
                                  "only item is a charge, taxed at an assumed rate (n4).", ["f3"], ["m11", "n2", "n4"])
     good = {**draft([*GOOD, p]), "normalisation": {"one_offs": [_one_off("o1", 'f3["100"] * 1e6')]}}
-    packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, PE], filing=filing, plan=plan,
+    pe = PE.model_copy(update={"definition": "market cap / TTM net income"})
+    packet, state, _ = run(docs=(MDA, RISKS, TEN_K), metrics=[*METRICS, NI, pe], filing=filing, plan=plan,
                            drafts=[good])
     assert codes(packet) == ["one_sided_one_offs"]
     assert packet.paragraphs[-1].text == ("Excluding the listed items, the P/E is 17.7x against 20.0x reported "
                                           "(m11); the only item is a charge, taxed at an assumed rate (21.0%).")
     assert state.drafts[-1].paragraphs[-1].text == packet.paragraphs[-1].text   # the review page traces this text
     assert "P/E is 17.7x against" in to_markdown(packet)
+    # A feed metric's definition is shown beside it in the review copy; a computed one's name says it.
+    assert "> [m11] pe_ttm: market cap / TTM net income = 20.0 x" in to_markdown(packet)
 
 
 def test_the_calculator_reads_a_tables_small_and_bracketed_cells():
@@ -965,6 +1015,17 @@ def test_code_computes_what_the_price_implies_and_each_case():
     assert "partly an assumption (m11 * 0.8)" in by_id["k2x"].definition
     assert "from the evidence (m22 * 100 / 100)" in by_id["k2m"].definition
     assert all(m.snapshot_id.startswith("calc:") for m in out)     # printed and traced like calculations
+    # A case may hold the margin excluding the listed one-offs: n1 over TTM revenue.
+    n1 = metric("n1", "net income TTM excluding the listed one-offs", 630e6, "usd").model_copy(
+        update={"snapshot_id": "calc:m10;o1"})
+    n2 = metric("n2", "P/E TTM excluding the listed one-offs", 19.4, "x").model_copy(update={"snapshot_id": "calc:m11;n1"})
+    clean = [{**CASES[0], "net_margin": "n1 / m20", "pe": "n2"}, CASES[1]]
+    out, flags = _value({"reference_pe": "m23", "cases": clean}, [*VAL_METRICS, n1, n2])
+    assert flags == [] and {m.id: m.value for m in out}["k1m"] == pytest.approx(630e6 / 4.2e9)
+    # That margin at the reported P/E assumes a re-rating (MCK, Version G): the case is rejected.
+    mixed = [{**CASES[0], "net_margin": "n1 / m20"}, {**CASES[1], "pe": "n2 * 0.8"}]
+    out, flags = _value({"reference_pe": "m23", "cases": mixed}, [*VAL_METRICS, n1, n2])
+    assert [f.ref for f in flags] == ["k1"] and "use n2" in flags[0].message and flags[0].blocking
 
 
 def test_a_valuation_that_cannot_be_computed_is_rejected():
@@ -979,6 +1040,9 @@ def test_a_valuation_that_cannot_be_computed_is_rejected():
     assert "should be k2" in messages({"reference_pe": "m23", "cases": [CASES[0], {**CASES[1], "id": "k5"}]})[0]
     loss = [CASES[0], {**CASES[1], "net_margin": "-0.02"}]
     assert "not positive" in messages({"reference_pe": "m23", "cases": loss})[0]
+    held = [CASES[0], {**CASES[1], "pe": "m11"}]                  # every case at today's P/E: no de-rating tested
+    assert "no case takes the P/E below today's 20.0x (m11)" in messages({"reference_pe": "m23", "cases": held})[0]
+    assert _value({"reference_pe": "m23", "cases": [CASES[0], {**CASES[1], "pe": "m11 * 0.8"}]})[1] == []
     no_cap = [m for m in VAL_METRICS if m.name != "market_cap"]
     assert "leave valuation empty" in messages({"reference_pe": "m23", "cases": CASES}, no_cap)[0]
 
@@ -1027,3 +1091,110 @@ def test_a_memo_without_its_valuation_is_repaired():
     failed = next(e for e in state.audit if e["event"] == "draft_failed")
     assert [f["code"] for f in failed["flags"]] == ["valuation_rejected"]
 
+
+def test_a_quote_carries_the_words_before_it_with_their_period():
+    from auto_researcher.workstation.gates import lead_in
+    text = ("Hill's volume rose. Organic sales in the Hill's segment\n increased 2.1% in the first six months of 2026, "
+            "including a negative impact from lower private label volume (230 bps).")
+    assert lead_in("including a negative impact from lower private label volume", text) == (
+        "Hill's volume rose. Organic sales in the Hill's segment increased 2.1% in the first six months of 2026,")
+    assert lead_in("Hill's volume rose", text) is None and lead_in("not in the text at all", text) is None
+    # Dash style and table bars do not matter to the quote check, so they do not here.
+    assert lead_in("Net sales - United States 163 142", "Years ended June 30, 2026 2025 Net sales \u2014 United States | 163 | 142") == (
+        "Years ended June 30, 2026 2025")
+    # A row far below its table's dates reaches back to them; one with a year nearby does not.
+    rows = "Item one 11 12 " * 35
+    far = "Unrelated. " * 60 + "For the years ended June 30, 2026 and 2025 " + rows
+    assert "June 30, 2026 and 2025" in (lead_in("Gain on sale of businesses (9) (253)", far + "Gain on sale of businesses (9) (253)") or "")
+    near = "Prose about nothing much. " * 40 + "In fiscal 2026 we sold a unit. "
+    assert len(lead_in("Gain on sale (9)", near + "Gain on sale (9)") or "") <= 302
+
+
+def test_the_memo_and_the_verifier_show_the_words_before_a_quote():
+    from auto_researcher.workstation.verify import verify_inputs
+    packet, state, _ = run()
+    quotes = [q for p in packet.paragraphs for c in p.claims for q in c.quotes]
+    led = [q for q in quotes if q.before]
+    assert led and all(q.before.removeprefix("\u2026 ") in " ".join(state.documents[q.doc_id].text.split()) for q in led)
+    assert f"(before the quote, the filing reads: {led[0].before})" in to_markdown(packet)
+    claims = {c.id: c for notes in (state.research_notes, state.bear_notes) if notes for c in notes.claims}
+    seen = verify_inputs(state.drafts[-1], claims, state.metrics, state.context, state.documents)
+    assert led[0].before in [q["before"] for p in seen for q in p["quotes"]]
+
+
+def test_a_quote_cited_to_the_wrong_passage_is_moved_to_the_one_that_holds_it():
+    def doc(doc_id, text, filed=AS_OF):
+        return Document(doc_id=doc_id, ticker="ACME", form="10-K", filed=filed, text=text)
+    line = "ERISA litigation matter was a charge of $65 million"
+    docs = {d.doc_id: d for d in [doc("10-K:a#7.1", f"One. {line}."), doc("10-K:a#7.2", "Something else entirely."),
+                                  doc("10-Q:b#2.1", f"Two. {line}."), doc("10-Q:c#2.1", "The only one with a cyber incident.")]}
+
+    def gate(doc_id, quote):
+        notes = ResearchNotes.model_validate({"claims": [{"id": "f1", "text": "t", "evidence": [{"doc_id": doc_id, "quote": quote}]}]})
+        kept, dropped, _ = gates.gate_claims(notes, docs, AS_OF, "claims")
+        return kept[0].evidence[0].doc_id if kept else dropped
+    assert gate("10-K:a#7.2", line) == "10-K:a#7.1"                       # the neighbour in the same filing
+    assert gate("10-K:a#7.2", "The only one with a cyber incident") == "10-Q:c#2.1"
+    assert "f1" in gate("10-Q:c#2.1", line)                               # two other filings hold it: which is meant?
+    assert "f1" in gate("10-K:a#7.2", "A sentence that no filing holds at all")
+
+
+def test_margins_print_as_percentages_and_lower_takes_no_minus_sign():
+    from auto_researcher.workstation.packet import print_values
+    from auto_researcher.workstation.schemas import DraftMemo
+    gm = metric("m3", "gross_margin", 0.5099, "ratio")
+    old = metric("m31", "gross_margin_1y_ago", 0.501, "ratio")
+    fall = metric("c1", "change in P/E", -0.377, "pct").model_copy(update={"snapshot_id": "calc:m3"})
+    memo = DraftMemo.model_validate(draft([para("s", "Gross margin was m3 against m31. The P/E is c1 lower than a year "
+                                                     "ago, a change of c1.", [], ["m3", "m31", "c1"])]))
+    shown = print_values(memo, Request(ticker="ACME", as_of=AS_OF, question="q"), {}, [gm, old, fall], [])
+    assert shown.paragraphs[0].text == ("Gross margin was 51.0% against 50.1%. The P/E is 37.7% lower than a year ago, "
+                                        "a change of -37.7%.")
+
+
+def test_the_review_page_puts_each_version_first_about_equally_often():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "scripts" / "workstation_review.py"
+    spec = importlib.util.spec_from_file_location("workstation_review", path)
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    for label in ("version_L", "version_M", "version_N"):
+        rows = [{"ticker": t, "pilot": p} for p in ("old", "new") for t in "ABCDEFG"]
+        review.shuffle_versions(rows, label)
+        first: dict[str, str] = {}
+        for r in rows:
+            first.setdefault(r["ticker"], r["pilot"])
+        assert list(first.values()).count("old") in (3, 4)
+
+
+def test_the_drafter_reads_the_words_before_a_quote_and_may_use_their_figures():
+    from auto_researcher.workstation.calc import CalcError, evaluate
+    from auto_researcher.workstation.gates import trace_numbers, with_lead_ins
+    from auto_researcher.workstation.orchestrator import _claim_inputs
+    from auto_researcher.workstation.schemas import Claim, Evidence, Paragraph
+    text = "Our effective tax rate for fiscal 2026 was approximately 24%. This differed from the statutory rate primarily due to state taxes."
+    doc = Document(doc_id="10-K:1#7", ticker="ACME", form="10-K", filed=date(2026, 9, 9), section="7", text=text)
+    claim = Claim(id="f12", text="Tax.", evidence=[Evidence(doc_id=doc.doc_id, quote="primarily due to state taxes")])
+    docs = {doc.doc_id: doc}
+    led = with_lead_ins([claim], docs)[0]
+    assert "approximately 24%" in _claim_inputs({"f12": led}, docs)[0]["evidence"][0]["before"]
+    assert evaluate('f12["24%"]', {}, {}, {"f12": led})[0] == pytest.approx(0.24)
+    with pytest.raises(CalcError):
+        evaluate('f12["24%"]', {}, {}, {"f12": claim})   # not shown to the reader
+    p = Paragraph(section="s", text="The effective rate was 24% [f12].", claim_ids=["f12"])
+    request = Request(question="q", ticker="ACME", as_of=date(2026, 10, 15), horizon="12m")
+    assert trace_numbers(p, request, {"f12": led}, {}, {})[0].sources == ("f12 text before the quote",)
+    assert not trace_numbers(p, request, {"f12": claim}, {}, {})[0].sources
+
+
+def test_a_value_named_twice_prints_once_and_a_case_goes_by_its_number():
+    from auto_researcher.workstation.gates import PIPELINE_WORDS
+    from auto_researcher.workstation.packet import _tidy
+    assert _tidy("the listed items (21.7%, 21.7%), and") == "the listed items (21.7%), and"
+    assert _tidy("the P/E ends at 24.5x, which is 24.5x. Net") == "the P/E ends at 24.5x. Net"
+    assert _tidy("at 24.5x, which is 24.55x higher; (4.2%, 4.3%)") == "at 24.5x, which is 24.55x higher; (4.2%, 4.3%)"
+    assert _tidy("Case k1, margins hold. Signs of k1. In the first (k2), growth. Case 3 (k3): flat [k1].") == (
+        "Case 1, margins hold. Signs of case 1. In the first (case 2), growth. Case 3: flat [k1].")
+    assert PIPELINE_WORDS.search("The workstation's total-debt metric") and not PIPELINE_WORDS.search("our debt figure")
