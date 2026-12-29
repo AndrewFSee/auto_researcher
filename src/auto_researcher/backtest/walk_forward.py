@@ -328,7 +328,7 @@ def random_selection_null(
     mean = daily.mean(axis=0)
     std = daily.std(axis=0, ddof=1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        sharpe = np.where(std > 0, mean / std * math.sqrt(TRADING_DAYS_PER_YEAR), 0.0)
+        sharpe: np.ndarray = np.where(std > 0, mean / std * math.sqrt(TRADING_DAYS_PER_YEAR), 0.0)
     return sharpe
 
 

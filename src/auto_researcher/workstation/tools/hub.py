@@ -68,17 +68,22 @@ CATALOGUE: dict[str, str] = {
 # credit" and comparing the vol premium with 63-day realized vol. The plan sees only
 # CATALOGUE (to choose items), so these notes don't change the plan's inputs.
 READINGS: dict[str, str] = {
-    "recession_probability": ("A nowcast of whether the US is in recession now, not a forecast for the memo's "
-                              "horizon: its 12-month-ahead skill is chance. Its as_of is the date of the data, "
-                              "which can lag the memo's date by weeks."),
+    "recession_probability": ("A nowcast of whether the US was in recession at its as_of date, not a forecast "
+                              "for the memo's horizon: its 12-month-ahead skill is chance. Its as_of is the date "
+                              "of the data, which can lag the memo's date by weeks: give that date with the "
+                              "reading, not 'now'."),
     "credit_stress_probability": ("The probability that credit is in a stress regime now, not a forecast. For "
                                   "COVID it switched on on 23 March 2020, after the sell-off had begun."),
-    "baa_spread_bps": "Higher means costlier corporate credit; lower means cheaper corporate credit.",
+    # Reviewers of the third normalised set marked "corporate borrowing is cheap relative to
+    # history" over in all seven memos: the spread is a premium over Treasuries, not a cost.
+    "baa_spread_bps": ("The premium Baa-rated companies pay over Treasuries. Higher means wider credit spreads; "
+                       "lower means narrower. It is not the all-in cost of borrowing, which also moves with "
+                       "Treasury yields."),
     "baa_spread_percentile": ("Share of days since 1990 with a spread at or below today's. A low percentile means "
-                              "spreads are narrow: corporate borrowing is cheap relative to history (loose, not "
-                              "tight, credit pricing). It does not show whether a given company can borrow, or on "
-                              "what terms. Narrow spreads leave more room to widen than to narrow, but the level "
-                              "is not a forecast."),
+                              "credit spreads are narrow relative to history: the premium over Treasuries is small. "
+                              "It is not the all-in cost of borrowing, and it does not show whether a given company "
+                              "can borrow, or on what terms. The level is not a forecast: it says nothing about which way "
+                              "spreads will move next, and its readings have no measured track record."),
     "credit_spread_forecast_5d_bps": "Positive means the spread is forecast to widen over the next 5 trading days.",
     "implied_vol_30d": "Annualized, in volatility points.",
     "implied_vol_30d_percentile_1y": "Share of the past year's days with implied vol at or below today's.",

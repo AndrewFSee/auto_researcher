@@ -22,8 +22,11 @@ def _terms(text: str) -> set[str]:
 class FixtureFilings:
     version = "fixture-1"
 
-    def __init__(self, documents: list[Document]) -> None:
-        self.documents = documents
+    def __init__(self, documents: list[Document], missing: tuple[str, ...] = ()) -> None:
+        self.documents, self.missing = documents, missing
+
+    def gaps(self, ticker: str, as_of: date) -> list[str]:
+        return list(self.missing)
 
     def search(self, ticker: str, query: str, as_of: date, k: int = 5) -> list[Document]:
         q = _terms(query)

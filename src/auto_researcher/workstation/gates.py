@@ -34,6 +34,69 @@ _INJECTION = re.compile(
 
 # -- documents and claims --------------------------------------------------------------
 
+LEAD_IN, LEAD_IN_MAX = 300, 800
+_PERIOD = re.compile(r"\b(?:19|20)\d\d\b")
+
+
+def lead_in(quote: str, text: str) -> str | None:
+    """The filing's words just before a quote, for a reader who sees only the quote. All 19
+    "unsure" marks of the Version K review were quotes whose subject, table heading or
+    period was missing ("increased 2.4%", a row "International 163 142"), and the filing
+    named it in the words before. About ``LEAD_IN`` characters, more where neither they
+    nor the quote hold a year: back to the last one, up to ``LEAD_IN_MAX``. None when the
+    quote opens the passage or its place cannot be found."""
+    flat = " ".join(text.split())
+    at = flat.lower().find(" ".join(quote.split()).lower())
+    if at < 0:   # the quote check ignores dash and quote style, table bars and spacing
+        words = re.findall(r"\w+", quote)[:8]
+        found = re.search(r"\W*".join(map(re.escape, words)), flat, re.I) if len(words) >= 3 else None
+        at = found.start() if found else -1
+    if at <= 0:
+        return None
+    start = max(0, at - LEAD_IN)
+    if not _PERIOD.search(flat, start, at) and not _PERIOD.search(quote):
+        far = max(0, at - LEAD_IN_MAX)
+        years = [m.start() for m in _PERIOD.finditer(flat, far, start)]
+        if years:
+            start = max(far, years[-1] - 60)
+    if start:
+        near = re.search(r"(?<=[.;:!?\u2022])\s+", flat[start:min(at, start + 150)])
+        cut = near.end() if near and not _PERIOD.search(flat[start:start + near.end()]) else flat.find(" ", start) + 1 - start
+        start += cut
+    lead = flat[start:at].strip()
+    return (("\u2026 " if start else "") + lead) or None
+
+
+class LedEvidence(Evidence):
+    """A quote with the filing's text just before it (``lead_in``). The page prints both, so
+    the drafter reads both and a figure in either has a source."""
+    before: str | None = None
+
+
+def with_lead_ins(claims: list[Claim], documents: dict[str, Document]) -> list[Claim]:
+    out = []
+    for c in claims:
+        led: list[Evidence] = [LedEvidence(doc_id=e.doc_id, quote=e.quote,
+                                           before=lead_in(e.quote, documents[e.doc_id].text)
+                                           if e.doc_id in documents else None) for e in c.evidence]
+        out.append(c.model_copy(update={"evidence": led}))
+    return out
+
+
+def before(e: Evidence) -> str | None:
+    return e.before if isinstance(e, LedEvidence) else None
+
+
+def _source_texts(cid: str, claim: Claim, suffix: str = "") -> list[tuple[str, str]]:
+    """(label, text) for each quote of a claim, and for the text shown before it."""
+    out = []
+    for e in claim.evidence:
+        out.append((f"{cid} quote{suffix}", e.quote))
+        if lead := before(e):
+            out.append((f"{cid} text before the quote{suffix}", lead))
+    return out
+
+
 def check_documents(docs: list[Document], stage: str) -> list[Flag]:
     flags = []
     for d in docs:
@@ -44,6 +107,23 @@ def check_documents(docs: list[Document], stage: str) -> list[Flag]:
     return flags
 
 
+def _rehome(e: Evidence, documents: dict[str, Document], as_of: date) -> Evidence:
+    """The evidence with the passage that holds its quote, when it cites another one. Six
+    of the seven quotes that failed in the first set with overlapping passages were
+    verbatim but cited to the wrong passage. The passage is taken from the cited filing,
+    or from another only when no second filing holds the quote; otherwise the citation
+    stays, and fails."""
+    cited = documents.get(e.doc_id)
+    if cited is not None and verify_quote(e.quote, cited.text):
+        return e
+    held = [d.doc_id for d in documents.values() if d.filed <= as_of and verify_quote(e.quote, d.text)]
+    filing = e.doc_id.split("#", 1)[0]
+    same = [d for d in held if d.split("#", 1)[0] == filing]
+    if same or len({d.split("#", 1)[0] for d in held}) == 1:
+        return e.model_copy(update={"doc_id": (same or held)[0]})
+    return e
+
+
 def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: date,
                 stage: str) -> tuple[list[Claim], dict[str, str], list[Flag]]:
     """(claims whose every quote is in its cited document, dropped claim id -> reason,
@@ -51,6 +131,7 @@ def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: dat
     the rest of the claim suspect."""
     kept, dropped, flags = [], {}, []
     for c in notes.claims:
+        c = c.model_copy(update={"evidence": [_rehome(e, documents, as_of) for e in c.evidence]})
         problem: tuple[FlagCode, str] | None = ("quote_not_found", "no evidence") if not c.evidence else None
         for e in c.evidence:
             doc = documents.get(e.doc_id)
@@ -523,7 +604,7 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
         if isinstance(xv, (int, float)):
             values.append((xid, float(xv), c_by_id[xid].unit, False))
     # Only quotes are checked against the filing; a claim's own wording is the model's.
-    texts = [(f"{x} quote", e.quote) for x in p.claim_ids if x in claims for e in claims[x].evidence]
+    texts = [t for x in p.claim_ids if x in claims for t in _source_texts(x, claims[x])]
     texts += [(f"{x} track record", c_by_id[x].track_record or "") for x in p.context_ids if x in c_by_id]
     # A cited calculation's inputs were verified by the calculator: its metrics' values
     # and the quoted numbers it used count as sources too, and a calculation built on
@@ -541,7 +622,7 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
                 stack.append(used)
             elif "[" in used and used.split("[", 1)[0] in claims:
                 cid = used.split("[", 1)[0]
-                texts += [(f"{cid} quote (input to {calc.id})", e.quote) for e in claims[cid].evidence]
+                texts += _source_texts(cid, claims[cid], f" (input to {calc.id})")
     spans = [(label, s, source_spans(s)) for label, s in texts]
     sourced = [(label, [n for n, _, _ in sp]) for label, _, sp in spans]
     # What a value is about, to tell a figure's source from an equal value: its item's
@@ -652,6 +733,8 @@ def trace_dates(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_i
             if doc is not None:
                 held.append((f"{cid} quote's filing date", doc.filed.isoformat()))
             held.append((f"{cid} quote", e.quote))
+            if lead := before(e):
+                held.append((f"{cid} text before the quote", lead))
     known = [(label, y, mo, d) for label, s in held for _, _, _, y, mo, d in dates_in(s)]
     out = []
     for text, start, end, y, mo, d in dates_in(p.text):
@@ -661,6 +744,20 @@ def trace_dates(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_i
 
 
 # -- the memo --------------------------------------------------------------------------
+
+# Prose that names the workstation's parts rather than the sources: "Claim b6 ties these to the
+# deal", "Code taxes both", "which the claim reads as", "the bear claim that", "metrics m1 and m2",
+# "context items". Reviewers of the fourth normalised pass marked it. An id in brackets is a
+# citation ("claims (b14)" are legal claims), and "the metric" or "a reviewer should" are not
+# caught: they read as plain English.
+PIPELINE_WORDS = re.compile(
+    r"\b(?:claim|calculation|metric|context item|quote)s?\s+[a-z]{1,2}\d+\b"
+    r"|\b(?:according to|per|in) the (?:bear |bull )?claim\b"
+    r"|\bthe (?:bear |bull )?claim(?: summary)? (?:reads|says|states|places|attributes|puts|gives|cites)\b"
+    r"|\bclaim summary\b|\bthe (?:bear|bull) claim\b"
+    r"|\bcode (?:tax|comput|print|tak|appl|add|remov|check|calculat|derive)\w*"
+    r"|\bcontext items?\b|\bthe (?:drafter|verifier)\b|\bworkstation\b", re.I)
+
 
 def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], dropped: dict[str, str],
                metrics: list[Metric], context: list[ContextItem], stage: str = "memo",
@@ -693,6 +790,12 @@ def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], drop
             elif item.is_forecast and not item.track_record:
                 flags.append(Flag(code="skill_not_stated", ref=ref, stage=stage,
                                   message=f"paragraph {i + 1} uses {item.name}, a forecast with no measured track record"))
+
+        words = list(dict.fromkeys(m.group(0) for m in PIPELINE_WORDS.finditer(p.text)))
+        if words:
+            flags.append(Flag(code="pipeline_wording", ref=ref, stage=stage, message=(
+                f"paragraph {i + 1} names the workstation's parts ({'; '.join(repr(w) for w in words)}): "
+                "say what the source is (the 10-Q says, our calculation) and cite its id in brackets")))
 
         # Every number must come from a cited metric, calculation or context item, or from
         # the verified quotes of a cited claim.

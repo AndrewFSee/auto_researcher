@@ -14,7 +14,10 @@ from . import gates
 from .calc import run_calculations
 from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst
 from .llm import LLM
-from .packet import ReviewPacket, build_packet
+from .normalise import normalise
+from .valuation import METRICS as VALUATION_METRICS
+from .valuation import check_stated, ready, value
+from .packet import ReviewPacket, build_packet, print_values, show_context
 from .repair import REPAIR_TASK, apply_repair, repairable
 from .verify import VERIFY_TASK, Verification, Verifier, to_flags
 from .schemas import SCHEMA_VERSION, Claim, Document, DraftMemo, Flag, MemoRepair, Plan, Request
@@ -37,12 +40,27 @@ DRAFT_TASK = (
     "bear-case claim or list it in omitted_claims with a reason. When a paragraph uses a forecast, say "
     "what its track record is. Say plainly what is missing, in paragraphs of kind 'limitations', which cite "
     "nothing and state no figures; every other paragraph is 'analysis'. "
-    "Read each metric and context item by its definition: a low spread percentile, for example, means corporate "
-    "borrowing is cheap relative to history, not tight; it does not show whether a given company can borrow. "
+    "A quote's 'before' is the filing's text just before it, and the reader sees both. Take the quote's "
+    "subject, table headings, segment and period from it, and use its figures as you use the quote's (cite "
+    "the claim; f12[\"24%\"] works for a figure in either). Before you write that the filings or excerpts do not "
+    "give something (a tax rate, a period, an amount for part of a year, a price effect, customer "
+    "concentration), look for it in every claim's quotes and their 'before', and in the metrics. If it is there, "
+    "use it; if you have not found it, name exactly what is missing, and never write 'the only' figure. "
+    "Write for an investor who never sees this workstation: cite a source by its id in brackets, but never "
+    "name its parts in the prose ('claim b6', 'calculation c1', 'the claim says', 'the bear claim', 'code "
+    "computes', 'context items'); say what the source is instead (the 10-Q says, our calculation). "
+    "Read each metric and context item by its definition: a low spread percentile, for example, means credit "
+    "spreads are narrow, a small premium over Treasuries; it is not the cost of borrowing and does not show "
+    "whether a given company can borrow. "
     "A forecast or score whose track record shows no skill at the memo's horizon may be reported with that "
     "caveat, but no conclusion about the horizon may rest on it, in a paragraph's "
     "opening sentence or anywhere else. State as fact only what a quote, metric or context item shows: mark "
-    "your own inferences as inferences, and do not name events, terms or causes that no quote mentions. A "
+    "your own inferences as inferences, and do not name events, terms or causes that no quote mentions. "
+    "Do not rank: call a risk, exposure, cause or item the main, largest, most direct, most visible or least "
+    "quantified one only when the evidence gives a size for each thing it is ranked against, and give those "
+    "sizes. A filing that lists risks does not rank them, and choosing which to discuss does not either, even "
+    "when the request asks for the main ones. Open the paragraph with the fact instead: what the exposure is "
+    "and how large. A "
     "claim that something changed (a re-rating, multiple expansion, slowing margins, 'already priced in') "
     "needs values for both dates, such as the _1y_ago metrics; a price return alone does not show it. Draw a "
     "change, ratio, share or conclusion only from figures for the same window (the same quarter, half-year, "
@@ -54,9 +72,69 @@ DRAFT_TASK = (
     "the quarter and the year to date side by side: take the column for the window you mean. Each quote "
     "shows the form and filing date of its "
     "document: use the latest period the evidence covers. Work out which way a distortion moves a ratio from "
-    "its formula: a one-off gain raises earnings, so it lowers P/E. input_flags lists problems found before "
+    "its formula: a one-off gain raises earnings, so it lowers P/E. When the quotes give one-off items inside "
+    "the TTM window of net_income_ttm (impairments, gains or losses on selling businesses or investments, "
+    "restructuring, litigation or settlement charges, one-off tax items or refunds), list each in "
+    "normalisation.one_offs: its quoted amount as a formula (f8[\"919\"] * 1e6), whether it was a charge or a "
+    "gain, whether the amount is pre-tax or after tax, and the period it covers. List charges and gains alike: "
+    "every such item the quotes give inside the window, not only those that move P/E one way. When a quote "
+    "reconciles GAAP to adjusted earnings for a period inside the window, take the items from that "
+    "reconciliation, leaving out amortisation and other costs that recur every period. Code takes them out of "
+    "TTM net income and returns each item after tax (o1, o2, ...), net income without them (n1), P/E without "
+    "them (n2), the change in net income from excluding them (n3), the tax rate it applied to pre-tax items (n4) "
+    "and the net margin without them on TTM revenue (n5). "
+    "State n1 and n2 beside the reported figures, rather than saying the items may flatter earnings: you "
+    "cannot know their values, so write the id where the value goes ('P/E excluding the listed items (n2) "
+    "against 36.2x reported') and code prints the value beside it, as it does for any calculation whose "
+    "value you leave out. Call them earnings and P/E 'excluding the listed items', never underlying or "
+    "normalised; say which quoted one-offs you left in and why, giving each one's period: an item you say "
+    "you left in must also lie inside the TTM window, and one whose period ends before the window (a charge "
+    "in a quarter more than a year before the TTM end) is neither listed nor left in, so say it falls outside. "
+    "For an acquisition or other dated charge, check its quarter against the window before placing it. When a "
+    "table row gives several values, read them in the order of the table's column headings. If every listed "
+    "item is a charge, or "
+    "every one a gain, say the adjustment moves earnings one way only. Give a one-off that is not on the "
+    "list only with the period its quote gives. Code rejects an item whose period is not inside the TTM "
+    "window: a fiscal-year amount fits only when that fiscal year is the TTM, so for a later TTM take the "
+    "quarter or year-to-date amount. When the quotes give an item both for a fiscal year that starts before "
+    "the window and for the first part of that year, the rest of the year is the difference: if that "
+    "remainder lies inside the window, list it (f8[\"170\"] * 1e6 - f11[\"90\"] * 1e6, six months to the "
+    "fiscal year's end), rather than saying the year's amount cannot be placed. Give tax_rate as a quoted effective rate for the same window if there is "
+    "one; otherwise code applies 21%, and the memo must call that rate an assumption, citing n4. Leave normalisation "
+    "empty when there is no net_income_ttm or no such item. input_flags lists problems found before "
     "drafting: the limitations paragraphs must cover each one. If feedback is given, fix exactly those "
     "problems."
+)
+VALUATION_TASK = (
+    " End the memo with a section titled 'What the price implies', which sets out what today's price requires "
+    "and two or three paths for the next 12 months, and does not say which is likely, rank them, or call the "
+    "stock cheap, expensive, attractive or unattractive. In valuation, give reference_pe: a formula for a P/E "
+    "to set today's price against, from the evidence (the pe_ttm_1y_ago id), never a bare constant. Code "
+    "returns the net income today's market cap implies at that P/E (v1), the change from TTM net income that "
+    "requires (v2), the net margin on TTM revenue it requires (v3) and the reference P/E (v4). Then give two "
+    "or three cases, k1, k2 and k3, each a different path the evidence supports (margins stay where they are, "
+    "margins recover to the year-ago level, a named risk in the filings happens): a name, and formulas for "
+    "revenue growth over the next 12 months, the net margin then, and the P/E at the end, as fractions (3% is "
+    "0.03). Take each from the evidence where you can: the revenue_growth, net_margin, net_margin_1y_ago, "
+    "pe_ttm or pe_ttm_1y_ago ids, or a quoted figure such as guidance. A constant is allowed only as an "
+    "assumption, and the memo must call it one. At least one case must end at a P/E below today's pe_ttm, "
+    "since a multiple can fall further: if the evidence gives no lower multiple, scale pe_ttm by an "
+    "assumption (pe_ttm's id * 0.8, say). A multiple belongs to the earnings it was set on: if the year-ago "
+    "P/E was set on earnings that carried one-offs the evidence names, say so beside v4, and do not pair it "
+    "with today's margins in a case without saying so. Code returns each case's assumptions (k1g growth, k1m margin, "
+    "k1x P/E), its net income, TTM revenue grown at its rate times its margin (k1e), and the change in market "
+    "value it implies at its P/E (k1r), before dividends and buybacks; likewise k2 and k3. Write these ids "
+    "where their values go and cite them in metric_ids; code prints the values. Metrics and context readings "
+    "you can see are written as figures. For each case, name early signs within the 12 months that would be "
+    "consistent with it: a figure in the next 10-Q, a stated risk, a margin line. Call them signs, not proof: "
+    "one quarter cannot confirm a 12-month path, a net margin or an ending P/E. A case that holds today's TTM "
+    "margin while that margin includes a listed one-off charge or gain assumes the one-off recurs: say so, "
+    "or take the margin excluding the listed items (n5, which a case formula can use) instead, with the P/E "
+    "on those earnings (n2, or n2 scaled), not the reported one. This applies only to holding today's margin: "
+    "a case that takes the year-ago or another margin assumes that margin, not the items behind it. Write a case's P/E as the level "
+    "it ends at ('the P/E falls to k3x'), never as the size of a change ('falls by an assumed amount (k3x)'). "
+    "If TTM "
+    "revenue, net income or market cap is missing, leave valuation empty and say so in a limitations paragraph."
 )
 # Problems found before drafting that the memo must disclose (the pilot's limitations
 # paragraphs left out a missing-filing-text flag the drafter was never shown).
@@ -81,11 +159,16 @@ def _input_flags(flags: tuple[Flag, ...], metric_names: dict[str, str]) -> list[
 
 
 def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> list[dict]:
-    """Claims as the drafter sees them: each quote with its document's form and filing date."""
+    """Claims as the drafter sees them: each quote with the filing's text just before it and
+    its document's form and filing date. Six of the 11 "wrong" marks of the Version L review
+    were memos saying the filings lack a figure or period that this text gives: the page
+    showed it and the drafter had not been given it."""
     out = []
     for c in claims.values():
         d = c.model_dump(mode="json")
-        for e in d["evidence"]:
+        for e, ev in zip(d["evidence"], c.evidence):
+            if lead := gates.before(ev):
+                e["before"] = lead
             doc = documents.get(e["doc_id"])
             if doc is not None:
                 e["form"], e["filed"] = doc.form, doc.filed.isoformat()
@@ -96,19 +179,22 @@ def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> l
 class Workstation:
     def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
                  max_redrafts: int = 1, paragraphs: int | None = None, repair: bool = True,
-                 verify: bool = False, verify_repair: bool = False) -> None:
+                 verify: bool = False, verify_repair: bool = False, valuation: bool = False) -> None:
         # A failed draft is repaired (only the paragraphs its checks name) or, with
         # repair=False, redrafted whole; max_redrafts bounds either.
         self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
         # verify: after the gates pass, the verifier's findings become advisory flags for the
-        # reviewer. verify_repair: its faults also go to one repair first. Off by default: on
-        # the fresh set it caught 2 of the reviewer's 10 problems and its one repair there made
-        # a paragraph wrong (docs/workstation/DESIGN.md).
+        # reviewer. verify_repair: its faults also go to one repair first. Off here, on in
+        # scripts/workstation.py since 2026-12-17: in a blind A/B the repaired paragraphs
+        # were marked not right 9 of 20 times against 18, none worse (docs/workstation/DESIGN.md).
         self.verify, self.verify_repair = verify, verify_repair
+        # valuation: the memo ends with what the price implies and two or three 12-month cases,
+        # computed by code (valuation.py). Off here, on in scripts/workstation.py.
+        self.valuation = valuation
         # A length target for the memo (the draft is most of a memo's cost); None: no target.
-        self.draft_task = DRAFT_TASK + (f" Keep the memo to about {paragraphs} paragraphs in all, including the "
-                                        "limitations paragraphs: cover what matters most and drop the rest."
-                                        if paragraphs else "")
+        self.draft_task = DRAFT_TASK + (VALUATION_TASK if valuation else "") + (
+            f" Keep the memo to about {paragraphs} paragraphs in all, including the limitations paragraphs: cover "
+            "what matters most and drop the rest." if paragraphs else "")
         self.filings, self.metrics_tool, self.context_tool = filings, metrics, context
         self.versions = {"schema": SCHEMA_VERSION, "prompts": prompt_version(self.draft_task),"model": llm.model,
                          "filings": filings.version, "metrics": metrics.version, "context": context.version}
@@ -130,7 +216,7 @@ class Workstation:
 
         FilingAnalyst(self.llm, self.filings).run(state)
         BearCaseAnalyst(self.llm, self.filings).run(state)
-        DataAnalyst(self.metrics_tool).run(state)
+        DataAnalyst(self.metrics_tool, VALUATION_METRICS if self.valuation else ()).run(state)
         ContextAnalyst(self.context_tool).run(state)
 
         state.add_flags("gate", gates.check_documents(list(state.documents.values()), stage="documents"))
@@ -146,21 +232,31 @@ class Workstation:
         state.add_flags("gate", gates.check_inputs(state.metrics, state.context, request.as_of))
         state.add_flags("gate", gates.check_coverage(plan, state.retrieval, state.metrics, state.context))
         state.add_flags("gate", gates.check_text_vs_numbers(list(state.documents.values()), state.metrics))
-        claims = {c.id: c for c in kept_f + kept_b}
+        state.add_flags("gate", [Flag(code="missing_input", ref="filings", stage="inputs", message=m)
+                                 for m in self.filings.gaps(request.ticker, request.as_of)])
+        claims = {c.id: c for c in gates.with_lead_ins(kept_f + kept_b, state.documents)}
         dropped = {**dropped_f, **dropped_b}
 
         evidence = {"request": request.model_dump(mode="json"), "plan": plan.model_dump(mode="json"),
                     "claims": _claim_inputs(claims, state.documents),
                     "metrics": [m.model_dump(mode="json") for m in state.metrics],
-                    "context": [c.model_dump(mode="json") for c in state.context],
+                    # "as_written": drafters copied raw readings ("a percentile of 0.02", "2.0e-12")
+                    "context": [{**c.model_dump(mode="json"), "as_written": show_context(c)} for c in state.context],
                     "gaps": [*notes.gaps, *bear.gaps],
                     "input_flags": _input_flags(state.flags, {m.id: m.name for m in state.metrics})}
 
         def check(memo: DraftMemo, stage: str) -> list[Flag]:
             calcs, errors = run_calculations(memo.calculations, state.metrics, state.context, claims, request.as_of)
-            state.write("calculator", "calculations", calcs)
             flags = [Flag(code="calculation_error", ref=cid, stage=stage,
                           message=f"calculation {cid} failed: {err}") for cid, err in errors.items()]
+            normal, n_flags = normalise(memo.normalisation, [*state.metrics, *calcs], state.context, claims,
+                                        state.documents, request.as_of, stage)
+            valued, v_flags = value(memo.valuation, [*state.metrics, *calcs, *normal], state.context, claims, stage)
+            calcs = [*calcs, *normal, *valued]
+            state.write("calculator", "calculations", calcs)
+            flags += n_flags + v_flags
+            if not v_flags:
+                flags += check_stated(memo, valued, self.valuation, ready(state.metrics), stage)
             return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
                                             stage=stage, documents=state.documents)
 
@@ -170,6 +266,7 @@ class Workstation:
                 inputs={**evidence, "memo": [{"ref": f"p{i}", **p.model_dump(mode="json")}
                                              for i, p in enumerate(memo.paragraphs, 1)],
                         "calculations": [c.model_dump(mode="json") for c in memo.calculations],
+                        **({"valuation": memo.valuation.model_dump(mode="json")} if memo.valuation else {}),
                         "omitted_claims": [o.model_dump(mode="json") for o in memo.omitted_claims],
                         "problems": problems})
             fixed, refused = apply_repair(memo, fix, allowed)
@@ -197,6 +294,19 @@ class Workstation:
 
         if self.verify and not any(f.blocking for f in memo_flags):
             memo, memo_flags = self._verify(state, memo, memo_flags, claims, check, repair)
+        # Code prints the values the drafter cited by id. The gate checks the result, and a
+        # memo it would fail more keeps the text as drafted.
+        shown = print_values(memo, request, claims, [*state.metrics, *state.calculations], state.context,
+                             state.documents)
+        if shown != memo:
+            before = {(f.code, f.ref) for f in memo_flags if f.blocking}
+            after = gates.check_memo(shown, request, claims, dropped, [*state.metrics, *state.calculations],
+                                     state.context, stage="values_printed", documents=state.documents)
+            if {(f.code, f.ref) for f in after if f.blocking} <= before:
+                state.write("orchestrator", "draft_memo", shown)
+            else:
+                state.log("orchestrator", "values_not_printed",
+                          flags=[f.model_dump(mode="json") for f in after if f.blocking])
         state.add_flags("gate", memo_flags)
         calls = getattr(self.llm, "calls", None)
         if calls and isinstance(calls[0], dict) and "usage" in calls[0]:

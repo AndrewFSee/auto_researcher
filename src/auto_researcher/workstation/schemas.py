@@ -120,6 +120,47 @@ class Calculation(BaseModel):
     unit: Unit
 
 
+class OneOff(BaseModel):
+    """An item in TTM net income that will not recur, as the drafter reads it from a quote.
+    Code checks it and computes earnings without it (``normalise.normalise``)."""
+    id: str = Field(description="o1, o2, ...")
+    description: str = Field(description="what it is, e.g. 'goodwill impairment, Filorga'")
+    amount: str = Field(description="calculator formula for the amount in dollars, positive, from a quote: "
+                                    "f8[\"919\"] * 1e6")
+    effect: Literal["charge", "gain"] = Field(description="charge: it lowered reported net income; gain: it raised it")
+    basis: Literal["pre_tax", "after_tax"] = Field(description="whether the quoted amount is before or after tax")
+    period_end: date = Field(description="last day of the period the quoted amount covers")
+    months: int = Field(description="length of that period in months: 3, 6, 9 or 12")
+
+
+class Normalisation(BaseModel):
+    one_offs: list[OneOff] = Field(default_factory=list)
+    tax_rate: str | None = Field(default=None, description="calculator formula for the rate applied to pre-tax "
+                                                           "items, from a quote for the same window "
+                                                           "(f5[\"23.1%\"]); empty: 21%, the US statutory rate, "
+                                                           "which the memo must call an assumption")
+
+
+class Case(BaseModel):
+    """One path for the next 12 months, as the drafter reads it from the evidence. Code
+    computes its net income and the change in market value it implies (``valuation``)."""
+    id: str = Field(description="k1, k2 or k3")
+    name: str = Field(description="what the case is, e.g. 'margins stay at the TTM level'")
+    revenue_growth: str = Field(description="calculator formula for revenue growth over the next 12 months, as a "
+                                            "fraction: a metric (the revenue_growth id), a quoted figure, or a "
+                                            "constant the memo calls an assumption")
+    net_margin: str = Field(description="calculator formula for the net margin then, as a fraction: the net_margin "
+                                        "id, net_margin_1y_ago, a quoted figure, or a stated assumption")
+    pe: str = Field(description="calculator formula for the P/E at the end of the 12 months: the pe_ttm id, "
+                                "pe_ttm_1y_ago, or a stated assumption")
+
+
+class Valuation(BaseModel):
+    reference_pe: str = Field(description="calculator formula for the P/E today's price is set against, from the "
+                                          "evidence (pe_ttm_1y_ago's id); not a bare constant")
+    cases: list[Case] = Field(default_factory=list, description="two or three cases, k1 to k3")
+
+
 class Omission(BaseModel):
     claim_id: str
     reason: str
@@ -130,6 +171,10 @@ class DraftMemo(BaseModel):
     paragraphs: list[Paragraph]
     omitted_claims: list[Omission] = Field(default_factory=list, description="claims left out, each with a reason")
     calculations: list[Calculation] = Field(default_factory=list, description="derived numbers, computed by code")
+    normalisation: Normalisation | None = Field(default=None, description="one-off items in TTM net income; code "
+                                                                          "computes earnings and P/E without them")
+    valuation: Valuation | None = Field(default=None, description="what the price implies and the 12-month cases; "
+                                                                  "code computes them")
 
     def omitted(self) -> dict[str, str]:
         return {o.claim_id: o.reason for o in self.omitted_claims}
@@ -150,11 +195,16 @@ class MemoRepair(BaseModel):
     omitted_claims: list[Omission] = Field(default_factory=list, description="claims to list as omitted, with reasons")
     calculations: list[Calculation] = Field(default_factory=list, description="new calculations, or replacements by id")
     drop_calculations: list[str] = Field(default_factory=list, description="ids of calculations to remove")
+    normalisation: Normalisation | None = Field(default=None, description="the whole normalisation, corrected, "
+                                                                          "when a problem names it or a one-off")
+    valuation: Valuation | None = Field(default=None, description="the whole valuation, corrected, when a problem "
+                                                                  "names it")
 
 
 FlagCode = Literal["quote_not_found", "uncited_claim", "number_mismatch", "after_as_of", "stale_input",
                    "missing_input", "bear_case_dropped", "skill_not_stated", "possible_injection", "llm_lookahead",
-                   "calculation_error", "unsupported_statement", "unquoted_figure"]
+                   "calculation_error", "unsupported_statement", "unquoted_figure", "one_off_rejected",
+                   "one_sided_one_offs", "pipeline_wording", "valuation_rejected"]
 
 BLOCKING: dict[str, bool] = {
     "quote_not_found": False, "uncited_claim": True, "number_mismatch": True, "after_as_of": True,
@@ -162,6 +212,10 @@ BLOCKING: dict[str, bool] = {
     "possible_injection": True, "llm_lookahead": False, "calculation_error": True,
     "unsupported_statement": False,   # advisory until the verifier is measured against a reviewer
     "unquoted_figure": False,         # the memo gate already blocks any use of the figure
+    "one_off_rejected": True,         # earnings without it would be wrong: the repair fixes or drops it
+    "one_sided_one_offs": False,      # all charges or all gains: the list may still be complete
+    "pipeline_wording": True,         # the prose names the workstation's parts: the repair rewrites it
+    "valuation_rejected": True,       # a case or the price-implies figures cannot be computed or are not stated
 }
 
 

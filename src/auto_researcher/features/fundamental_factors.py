@@ -163,4 +163,5 @@ def intrinsic_ev(revenue: np.ndarray, margin0: np.ndarray, growth: np.ndarray, m
         fcf = rev * mk
         pv = pv + fcf / (1 + discount) ** k
     terminal = fcf * (1 + terminal_growth) / (discount - terminal_growth)
-    return pv + terminal / (1 + discount) ** years
+    value: np.ndarray = pv + terminal / (1 + discount) ** years
+    return value

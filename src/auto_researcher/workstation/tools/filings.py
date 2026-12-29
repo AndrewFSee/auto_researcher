@@ -2,9 +2,11 @@
 
 For an as-of date the tool reads the company's latest 10-K filed by then and the 10-Qs
 filed after it. Each located section (10-K items 1, 1A, 7, 7A; 10-Q MD&A and
-risk-factor updates; sentiq's ``locate_sections`` offsets in ``meta.sections``) is cut
-into passages of about ``PASSAGE_CHARS`` on line breaks. A filing whose sections were
-not located (many banks cross-reference their MD&A) is searched whole.
+risk-factor updates; the longer of sentiq's ``locate_sections`` offsets in
+``meta.sections`` and ``sections.locate``) is cut into passages of about
+``PASSAGE_CHARS`` on line breaks. When the MD&A or the risk factors are not located (many
+banks cross-reference their MD&A) the rest of the filing is searched too, and ``gaps``
+names a filing that has no MD&A in it at all.
 
 The lake starts in 2018: earlier as-of dates find nothing and are flagged missing.
 """
@@ -12,6 +14,7 @@ The lake starts in 2018: earlier as-of dates find nothing and are flagged missin
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -21,14 +24,27 @@ import pyarrow.dataset as ds
 
 from ...llm.retrieval import BM25, tokenize
 from ..schemas import Document
+from .sections import SHORT, Span, locate
 
 LAKE = Path(__file__).resolve().parents[5] / "sentiq" / "data" / "lake" / "items" / "src=edgar_periodic"   # sibling project
 PASSAGE_CHARS = 2500
+LEAD_CHARS = 300      # of the passage before, repeated at the start of the next
+LEAD_BACK = 600       # and up to this many more, back to the start of a sentence
 LOOKBACK_DAYS = 500   # enough to reach the last 10-K from any date
 SECTION_TITLES = {
     "10-K": {"1": "Item 1 Business", "1A": "Item 1A Risk Factors", "7": "Item 7 MD&A", "7A": "Item 7A Market Risk"},
     "10-Q": {"I-2": "Part I Item 2 MD&A", "II-1A": "Part II Item 1A Risk Factors"},
 }
+
+
+MIN_SECTION = 2000    # a shorter one is "no material changes" or a pointer to another page
+_SENTENCE = re.compile(r"(?<=[.;:!?])\s+")
+# How an MD&A explains a change. Of the S&P 500's latest 10-Ks with no MD&A heading, the six
+# that keep it in an exhibit (IBM, WFC, USB, BNY, PGR, CLX) hold at most 4 such sentences
+# and the others at least 9; the median MD&A holds 25.
+_EXPLAINS = re.compile(r"\b(?:increased?|decreased?|declined|higher|lower|growth)\b[^.]{0,200}\b(?:primarily|due to|driven by|"
+                       r"reflect\w*|partially offset|attributable|as a result of|compared (?:to|with))\b", re.I)
+FEW_EXPLAINED = 5
 
 
 def passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
@@ -53,8 +69,52 @@ def passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
     return [" ".join(p.split()) for p in out if p.strip()]
 
 
+def with_lead(parts: list[str], chars: int = LEAD_CHARS) -> list[str]:
+    """Each passage after the first opens with the end of the one before it. A cut often
+    falls after a heading or inside a sentence: McKesson's 10-K lists its $667 million
+    charge under "Fiscal 2025", the heading ended one passage and the charge opened the
+    next, and four memos dated it to fiscal 2026. The repeat starts with a sentence where one
+    starts near: Philip Morris's opened at "in India and Sri Lanka of $410 million gain", a
+    quote began there too, and the memo said the filing gives no period for the gain."""
+    out = parts[:1]
+    for before, p in zip(parts, parts[1:]):
+        tail = before[-chars:]
+        if len(before) > chars:
+            at = len(before) - chars
+            back = [m.end() for m in _SENTENCE.finditer(before, max(0, at - LEAD_BACK), at + 1)]
+            near = _SENTENCE.search(tail[:chars // 2])
+            tail = before[back[-1]:] if back else tail[near.end():] if near else tail[tail.find(" ") + 1:]
+        out.append(f"{tail} {p}")
+    return out
+
+
+def spans(form: str, text: str, archived: dict[str, list[int]]) -> dict[str, Span]:
+    """Each section's span: sentiq's, or this package's where that is clearly longer."""
+    out: dict[str, Span] = {k: (a, b) for k, (a, b) in archived.items()}
+    for k, (a, b) in locate(form, text).items():
+        had = out[k][1] - out[k][0] if k in out else 0
+        if b - a >= MIN_SECTION and b - a > 1.25 * had + 500:
+            out[k] = (a, b)
+    return out
+
+
+def unlocated(form: str, found: dict[str, Span]) -> list[str]:
+    """The sections a memo needs that were not found, or only a few pages of them."""
+    return [k for k, least in SHORT.get(form, {}).items() if k not in found or found[k][1] - found[k][0] < least]
+
+
+def rest(text: str, found: dict[str, Span]) -> str:
+    """The text outside the located sections."""
+    out, at = [], 0
+    for a, b in sorted(found.values()):
+        if a > at:
+            out.append(text[at:a])
+        at = max(at, b)
+    return "\n".join([*out, text[at:]])
+
+
 class LakeFilings:
-    version = "sentiq-lake-1"
+    version = "sentiq-lake-3"
 
     def __init__(self, lake: Path = LAKE) -> None:
         self.lake = lake
@@ -86,15 +146,30 @@ class LakeFilings:
         docs = []
         for f in self.filings(ticker, as_of):
             filed = date.fromisoformat(f["filing_date"])
-            spans = f.get("sections") or {}
+            found = spans(f["form"], f["text"], f.get("sections") or {})
             titles = SECTION_TITLES.get(f["form"], {})
-            parts = [(k, titles.get(k, k), f["text"][a:b]) for k, (a, b) in sorted(spans.items())] \
-                or [("full", None, f["text"])]
+            parts: list[tuple[str, str | None, str]] = [
+                (k, titles.get(k, k), f["text"][a:b]) for k, (a, b) in sorted(found.items())]
+            if not parts:
+                parts = [("full", None, f["text"])]
+            elif unlocated(f["form"], found):
+                parts.append(("rest", None, rest(f["text"], found)))
             for key, title, body in parts:
-                for n, p in enumerate(passages(body), 1):
+                for n, p in enumerate(with_lead(passages(body)), 1):
                     docs.append(Document(doc_id=f"{f['form']}:{f['accession']}#{key}.{n}", ticker=ticker,
                                          form=f["form"], filed=filed, section=title, text=p))
         return docs
+
+    def gaps(self, ticker: str, as_of: date) -> list[str]:
+        """The filings read whose text has no MD&A, one line each."""
+        out = []
+        for f in self.filings(ticker, as_of):
+            key = "7" if f["form"] == "10-K" else "I-2"
+            if key in unlocated(f["form"], spans(f["form"], f["text"], f.get("sections") or {})) \
+                    and len(_EXPLAINS.findall(f["text"])) < FEW_EXPLAINED:
+                out.append(f"the {f['form']} filed {f['filing_date']} does not contain its MD&A (it may be in an exhibit): "
+                           "management's explanation of the results is not in the evidence")
+        return out
 
     def search(self, ticker: str, query: str, as_of: date, k: int = 5) -> list[Document]:
         key = (ticker, as_of)

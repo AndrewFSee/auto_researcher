@@ -21,11 +21,14 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
 
 from .claude import ClaudeLLM, reply_of
+
+if TYPE_CHECKING:
+    from .subscription import PlanRunner
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -187,17 +190,19 @@ class Batcher:
 
 class BatchLLM(ClaudeLLM):
     """The Claude client's roles, models and schemas, sent through a ``Batcher``. Costs are
-    at batch prices; a reply served from the cache costs nothing again."""
+    at batch prices (``cost_factor`` 0 for a plan's runner, ``subscription.PlanRunner``); a
+    reply served from the cache costs nothing again."""
 
-    def __init__(self, batcher: Batcher, models: dict[str, str] | None = None, effort: str = "high",
-                 max_tokens: int = 32000, efforts: dict[str, str] | None = None) -> None:
+    def __init__(self, batcher: Batcher | PlanRunner, models: dict[str, str] | None = None, effort: str = "high",
+                 max_tokens: int = 32000, efforts: dict[str, str] | None = None,
+                 cost_factor: float = BATCH_DISCOUNT) -> None:
         super().__init__(client=None, models=models, effort=effort, max_tokens=max_tokens, efforts=efforts)
-        self.batcher = batcher
+        self.batcher, self.cost_factor = batcher, cost_factor
 
     def complete_json(self, *, role: str, task: str, inputs: dict[str, Any], schema: type[T]) -> T:
         params = self.params(role, task, inputs, schema)
         reply, cached = self.batcher.submit(params)
         try:
-            return self.finish(role, params, reply, schema, cost_factor=0.0 if cached else BATCH_DISCOUNT)
+            return self.finish(role, params, reply, schema, cost_factor=0.0 if cached else self.cost_factor)
         finally:
             self.calls[-1]["cached"] = cached
