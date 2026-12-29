@@ -42,7 +42,7 @@ MODELS_BY_NAME = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}
 PARAGRAPHS = 12
 PARAGRAPHS_HELP = f"length target for the memo, in paragraphs (default {PARAGRAPHS}; 0: none)"
 NO_REPAIR_HELP = "redraft a failed memo whole instead of repairing the paragraphs its checks name"
-NO_VERIFY_HELP = "skip the verifier (which reads each paragraph against what it cites; its findings are advisory flags)"
+NO_VERIFY_HELP = "skip the verifiers (two models that test each paragraph against the evidence; their findings are advisory flags)"
 NO_VERIFY_REPAIR_HELP = ("flag the verifier's faults without repairing them (by default they go to one repair, "
                          "and the verifier rereads what changed)")
 NO_VALUATION_HELP = "leave out the closing section on what the price implies and the 12-month cases"

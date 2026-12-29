@@ -18,8 +18,8 @@ from .normalise import normalise
 from .valuation import METRICS as VALUATION_METRICS
 from .valuation import check_stated, ready, value
 from .packet import ReviewPacket, build_packet, print_values, show_context
-from .repair import REPAIR_TASK, apply_repair, repairable
-from .verify import VERIFY_TASK, Verification, Verifier, to_flags
+from .repair import REPAIR_TASK, VERIFY_REPAIR_TASK, apply_repair, repairable, verifier_scope
+from .verify import CITED_TASK, VERIFY_TASK, Verification, Verifier, to_flags
 from .schemas import SCHEMA_VERSION, Claim, Document, DraftMemo, Flag, MemoRepair, Plan, Request
 from .state import WorkflowState
 from .tools.base import ContextTool, FilingTool, MetricTool
@@ -142,7 +142,7 @@ INPUT_FLAGS = ("missing_input", "stale_input", "llm_lookahead")
 
 
 def prompt_version(draft_task: str = DRAFT_TASK) -> str:
-    return hashlib.sha256("\n".join([PLAN_TASK, draft_task, REPAIR_TASK, FILING_TASK, BEAR_TASK, VERIFY_TASK]).encode()).hexdigest()[:8]
+    return hashlib.sha256("\n".join([PLAN_TASK, draft_task, REPAIR_TASK, VERIFY_REPAIR_TASK, FILING_TASK, BEAR_TASK, VERIFY_TASK, CITED_TASK]).encode()).hexdigest()[:8]
 
 
 def _input_flags(flags: tuple[Flag, ...], metric_names: dict[str, str]) -> list[str]:
@@ -260,9 +260,10 @@ class Workstation:
             return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
                                             stage=stage, documents=state.documents)
 
-        def repair(memo: DraftMemo, problems: list[str], allowed: set[str], draft: int) -> DraftMemo:
+        def repair(memo: DraftMemo, problems: list[str], allowed: set[str], draft: int,
+                   task: str = REPAIR_TASK + DRAFT_TASK) -> DraftMemo:
             fix = self.llm.complete_json(
-                role="orchestrator_repair", task=REPAIR_TASK + DRAFT_TASK, schema=MemoRepair,
+                role="orchestrator_repair", task=task, schema=MemoRepair,
                 inputs={**evidence, "memo": [{"ref": f"p{i}", **p.model_dump(mode="json")}
                                              for i, p in enumerate(memo.paragraphs, 1)],
                         "calculations": [c.model_dump(mode="json") for c in memo.calculations],
@@ -316,14 +317,21 @@ class Workstation:
 
     def _verify(self, state: WorkflowState, memo: DraftMemo, memo_flags: list[Flag], claims: dict[str, Claim],
                 check: Callable[[DraftMemo, str], list[Flag]],
-                repair: Callable[[DraftMemo, list[str], set[str], int], DraftMemo]) -> tuple[DraftMemo, list[Flag]]:
+                repair: Callable[..., DraftMemo]) -> tuple[DraftMemo, list[Flag]]:
         """Verify a memo that passed the gates. With verify_repair, repair the paragraphs the
-        verifier faults, once; keep the repair only if it still passes the gates; re-verify
-        what changed. Returns the memo and its flags, the verifier's findings as advisory flags."""
+        verifier faults, once; if that breaks a gate, one repair of what broke; keep the result
+        only if it passes the gates; re-verify what changed. Returns the memo and its flags,
+        the verifier's findings as advisory flags."""
+        # Its model may know more recent events than the drafter's: say so, after the draft.
+        state.add_flags("gate", [f.model_copy(update={"ref": "verifier"}) for f in gates.check_lookahead(
+            state.request.as_of, getattr(self.llm, "verifier_cutoff", None))])
+
         def verify(m: DraftMemo, only: set[str] | None = None) -> Verification:
-            v = Verifier(self.llm).run(m, claims, [*state.metrics, *state.calculations], state.context,
-                                       state.documents, state.request.as_of.isoformat(), only)
+            verifier = Verifier(self.llm)
+            v = verifier.run(m, claims, [*state.metrics, *state.calculations], state.context,
+                             state.documents, state.request.as_of.isoformat(), only)
             state.write("verifier", "verification", v)
+            state.log("verifier", "faulted", **verifier.faulted)
             return v
 
         first = verify(memo)
@@ -333,8 +341,14 @@ class Workstation:
         if not self.verify_repair:
             return memo, memo_flags + to_flags(first)
         problems = [f"{f.code} ({f.ref}): {f.message}" for f in to_flags(first)]
-        fixed = repair(memo, problems, set(faulted), len(state.drafts) + 1)
+        fixed = repair(memo, problems, verifier_scope(memo, set(faulted)), len(state.drafts) + 1,
+                       VERIFY_REPAIR_TASK + DRAFT_TASK + (VALUATION_TASK if self.valuation else ""))
         fixed_flags = check(fixed, "memo_verified")
+        if any(f.blocking for f in fixed_flags):
+            state.log("gate", "verifier_repair_failed", flags=[f.model_dump(mode="json") for f in fixed_flags if f.blocking])
+            fixed = repair(fixed, [f"{f.code} ({f.ref}): {f.message}" for f in fixed_flags if f.blocking],
+                           repairable(fixed_flags), len(state.drafts) + 1)
+            fixed_flags = check(fixed, "memo_verified")
         if any(f.blocking for f in fixed_flags):
             # The verifier cannot make a memo fail its gates: keep the version that passed.
             state.log("orchestrator", "verifier_repair_reverted",

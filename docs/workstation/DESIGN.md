@@ -1260,7 +1260,97 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        searched as well. A 10-K that holds no MD&A at all (IBM, WFC, USB, BNY, PGR, CLX) raises a
        `missing_input` flag, which the memo must disclose. MA now has 141 passages, not 18. The
        text a passage repeats from the one before starts at a sentence, so PM's gain keeps
-       its period. No jury has marked memos written with these fixes.
+       its period.
+     - Version O (2026-12-28) tests that commit alone: MA, CTAS, LOW, MCK and PM, whose sections
+       were cut short, by 2f46dfc (sec5_old) and by 77e12dd (sec5_new, 22 calls), with the same
+       prompts. The memos read more of the filings: MA 51 passages against 18, CTAS 42 against 31,
+       LOW 42 against 24, MCK 41 against 40, PM 61 against 55. The earlier version's memos are the
+       ones already marked in Versions M and N, word for word, so their marks there show how far
+       the jury moves between sittings.
+     - Version O marks (2026-12-28, one sitting): not right 14/61 without the section fix, 13/67
+       with it (23% to 19%, Fisher p 0.67); wrong 3 and 4. No measurable gain. The balance
+       section went from 3/10 to 0/9, too few to read anything into. The fix stays because it
+       reads text that was being missed, not because of these marks.
+       The jury was steady this time: on the five repeated memos it gave the same verdict for 54
+       of 61 paragraphs, and the total not right was 15 then, 14 now.
+       The current version, pooled over M, N and O: 49/238 not right (21%), 10 wrong (4%).
+       MA, CTAS, LOW, MCK and PM count twice in that.
+       The four wrongs in the new memos are confirmed, and in each the right text was on the
+       page: MA taxes the H2 2025 equity loss at 21% though the tables give it after tax ($90m less
+       $19m); PM reads the bridge's reversal of 2025 items, $(0.04), as a charge in 2025; MCK
+       says prices paid "have risen", though the later purchases quoted are cheaper, and says
+       net financing inflow, already after buybacks, helped fund them; MCK gives a change of 0.1
+       points in the allowance as a share of receivables as a 0.1% change in the allowance. The
+       verifier left none of them flagged. What remains is misreading, not missing evidence.
+   - Stronger verifiers, tested on marked paragraphs (2026-12-28, plan, $0). Two changes: the
+     model, and a new task ("recheck") that gives one pool of all the memo's evidence instead
+     of only what each paragraph cites, and asks for every statement to be tested (what the
+     figure is, arithmetic, direction, contradiction anywhere in the pool, support). Compared
+     on norm27 and norm28b (14 memos, Version M marks); rule set beforehand: share of not-right
+     caught less share of right flagged. Then the best, the runner-up on the same task and
+     today's verifier on 19 other memos (Versions N and O). Scripts, prompt and replies are in
+     `data/workstation/verify/checkers/`. Paragraphs flagged:
+
+     | | dev: not right | dev: right | test: wrong | test: over | test: not right | test: right |
+     |---|---|---|---|---|---|---|
+     | Sonnet 5.5, today's task | 5/43 | 0/129 | 5/19 | 8/46 | 13/65 | 3/169 |
+     | Sonnet 5.5, recheck | 8/43 | 0/129 | | | | |
+     | Opus 5.5, today's task | 17/43 | 13/129 | | | | |
+     | Opus 5.5, recheck | 13/43 | 1/129 | 11/19 | 7/46 | 18/65 | 4/169 |
+     | Opus 5.6, recheck | 24/43 | 5/129 | 15/19 | 26/46 | 41/65 | 15/169 |
+
+     - Opus 5.6 against today's on the test memos' not-right paragraphs: 30 caught only by it, 2
+       only by today's (McNemar p < 0.001). On the current version's memos (new7_new,
+       sec5_new) it catches 18/30, today's 2/30, and all four of Version O's wrongs.
+     - Its reasons match the jury's note in nearly every catch. Of its 15 flags on right paragraphs,
+       9 had an objecting juror or an unsure one; of the 6 the jury passed 5 to 0, at least two
+       look like real errors it missed (VZ p1 gives Business segment subscribers as the
+       company's, which the jury marked wrong in the other VZ memo; LLY p7).
+     - Caveats. These memos had been through today's verifier and its repair, so its rates are
+       for errors that got past it once. The task was written from the Version M errors,
+       but after Versions N and O had been read, so the test is held out for the choice of
+       model, less so for the wording. One reply per memo. The jury has a Claude Opus on it;
+       of paragraphs that four or five jurors faulted, Opus 5.6 catches 27/37.
+     - Catching an error is not fixing it: that is what Version P tests.
+   - In the workflow (2026-12-28): the verifier is now Opus 5.6 with the recheck task, word for
+     word as tested (the 19 test replies come back from the cache). Around it:
+     - Its faults go to a repair with its own task (`VERIFY_REPAIR_TASK`): take each finding back
+       to the evidence, correct the statement if the finding is right, leave it if not.
+     - The repair may also correct the one-offs or the valuation when a faulted paragraph states
+       figures computed from them; code computes them again.
+     - A repair that breaks a gate gets one gate repair before it is reverted.
+     - Opus 5.6's training data runs to October 2026, past these memos' as-of date. That is flagged
+       on the packet (`llm_lookahead`, ref `verifier`) after the draft, so the drafter's
+       inputs do not change, and it is left off blind pages.
+     - API price per token is Opus 5.5's. From the test's token counts the first check is about
+       $0.22 a memo at batch prices, against $0.10 before; it has only run on the plan so far.
+   - Version P (2026-12-28): six unseen companies (TMUS TJX DUK FCX BMY QCOM), 77e12dd's workflow
+     (6_chk_old) against this one (6_chk_new) from the same first drafts, $0. The new verifier
+     faulted 18 paragraphs (the old 7); all were repaired, none reverted, and 5 still carry a
+     finding. 22 of 81 paragraphs differ between the versions. A seventh, COP, failed a gate in
+     both (it cites n4, the tax rate, which code computes only when a one-off is taxed) so it was
+     never verified and is left out; DUK's first draft had the same fault. To fix next.
+     - Marks (2026-12-29, one sitting): not right 20/74 with the old verifier, 9/74 with the new
+       (27% to 12%, Fisher p 0.04); one wrong each; unsure 3 and 4.
+     - The 52 paragraphs both versions share got the same verdicts in both (6 over, 3 unsure), so
+       the difference is all in the 22 that differ: not right 14 before, 3 after. Fourteen
+       better (13 now right, 1 unsure), 3 worse, sign test p 0.01. All 14 were among the 18 the
+       new verifier faulted. Of the four others it had rewritten, one went from right to
+       over (BMY p10, which dates a tax effect by inference) and three stayed right.
+     - The other two worse (FCX p11, the one wrong; QCOM p2) are errors of the first draft that
+       the old verifier caught and the new one passed. So the two find different things. On the
+       earlier test memos, flagging what either found caught 43/65 against 41/65, with no
+       more right paragraphs flagged (15/169).
+     - Missed by both: 6 over. Two are about the period a statement covers, two about signs that
+       do not fit their 12-month case, two about causes (one unsupported, one left out).
+   - Two verifiers (2026-12-29). The old one is back as a second reader (`second_verifier`,
+     Sonnet 5.5, its task unchanged): a paragraph either faults goes to the one repair, and both
+     reread what changed. The audit's `faulted` event says which of them faulted what. About
+     $0.10 more a memo at batch prices. Code now always gives n4, the tax rate, and says so when
+     no one-off was taxed, so citing it no longer blocks a memo.
+     Rerun of FCX, QCOM and COP from their first drafts (`pilots/2026-10-15_3_both_check.json`,
+     $0): FCX p11 and QCOM p2 are now faulted and repaired, and COP passes the gates and has
+     five paragraphs repaired. Not yet marked by a jury.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.

@@ -15,6 +15,8 @@ from .schemas import DraftMemo, Flag, MemoRepair
 
 # The ids code computes for a valuation: v1 to v4 and k1g ... k3r.
 VALUATION_IDS = re.compile(r"v\d+|k\d+[gmxer]")
+# The ids code computes from the one-offs: n1 to n5 and o1, o2, ...
+ONE_OFF_IDS = re.compile(r"[no]\d+")
 
 REPAIR_TASK = (
     "A draft memo failed the checks listed in problems. Fix exactly those problems and change nothing else. "
@@ -30,6 +32,21 @@ REPAIR_TASK = (
     "The memo's rules, which the fixed paragraphs must follow: "
 )   # the orchestrator appends the drafting task
 
+VERIFY_REPAIR_TASK = (
+    "A second reader tested this draft memo against its evidence. problems lists the statements it faulted, by "
+    "paragraph (p1, p2, ... as numbered in memo), each with what it says the evidence shows. Take each one back to the "
+    "evidence and decide whether the reader is right. If so, correct the statement so that it says what the evidence "
+    "shows, with the right figure, period, sign, base or hedge, and correct whatever else in that paragraph rests on it, "
+    "its opening sentence included. Prefer a correct statement to a deleted one: remove it only if nothing true and "
+    "useful is left. If the evidence shows the reader is mistaken, leave the statement as it is. Change nothing else, and "
+    "never mention the check or that something was corrected. Return each paragraph you change, by its ref, rewritten "
+    "whole; list a ref in drop only if the whole paragraph cannot be supported. For a wrong calculation, return a "
+    "corrected one with the same id. Where the fault is in a one-off (its amount, tax or period, or one left out that the "
+    "evidence dates to the window), return the whole normalisation corrected; where it is in a 12-month case's assumption, "
+    "the whole valuation corrected; code computes the figures again. Paragraphs no problem names stay as they are. "
+    "The memo's rules, which the fixed paragraphs must follow: "
+)   # the orchestrator appends the drafting task
+
 
 def repairable(flags: list[Flag]) -> set[str]:
     """The paragraph refs the blocking flags name: only these may be replaced or dropped;
@@ -40,6 +57,14 @@ def repairable(flags: list[Flag]) -> set[str]:
     if any(f.blocking and f.code == "valuation_rejected" for f in flags):
         out.add("valuation")
     return out
+
+
+def verifier_scope(memo: DraftMemo, faulted: set[str]) -> set[str]:
+    """What a repair of the verifier's faults may change: the faulted paragraphs, and the
+    one-offs or the valuation where such a paragraph states figures computed from them."""
+    ids = {x for i, p in enumerate(memo.paragraphs, 1) if f"p{i}" in faulted for x in p.metric_ids}
+    return (set(faulted) | ({"normalisation"} if any(ONE_OFF_IDS.fullmatch(x) for x in ids) else set())
+            | ({"valuation"} if any(VALUATION_IDS.fullmatch(x) for x in ids) else set()))
 
 
 def apply_repair(memo: DraftMemo, repair: MemoRepair, allowed: set[str]) -> tuple[DraftMemo, list[str]]:

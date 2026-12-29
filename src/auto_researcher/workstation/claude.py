@@ -23,16 +23,20 @@ MODELS = {
     "orchestrator_repair": "claude-opus-5-5",
     "filing_analyst": "claude-sonnet-5-5",
     "bear_analyst": "claude-sonnet-5-5",
-    "verifier": "claude-sonnet-5-5",
+    "verifier": "claude-opus-5-6",
+    "second_verifier": "claude-sonnet-5-5",
 }
-# USD per million tokens (platform.claude.com pricing, read 2026-11-21).
+# USD per million tokens (platform.claude.com pricing, read 2026-11-21; Opus 5.6 2026-12-28).
 PRICES = {
     "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20},
+    "claude-opus-5-6": {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20},
     "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_write": 2.50, "cache_read": 0.10},
 }
-# Training data cutoff "Jun 2026" for both (models overview, read 2026-11-21): the first
-# day after it, so any as-of date in or before June 2026 is flagged.
-TRAINING_CUTOFF = {"claude-opus-5-5": date(2026, 7, 1), "claude-sonnet-5-5": date(2026, 7, 1)}
+# Training data cutoff "Jun 2026" for the 5.5 models (models overview, read 2026-11-21) and
+# "Oct 2026" for Opus 5.6 (read 2026-12-28): the first day after it, so any as-of date in or
+# before that month is flagged.
+TRAINING_CUTOFF = {"claude-opus-5-5": date(2026, 7, 1), "claude-sonnet-5-5": date(2026, 7, 1),
+                   "claude-opus-5-6": date(2026, 11, 1)}
 
 PREAMBLE = (
     "You are one role in a research workstation that drafts internal investment research for human "
@@ -106,10 +110,10 @@ def call_cost(model: str, usage: dict[str, int]) -> float | None:
 
 
 # A draft thinks long: one 2026-10-15 pilot redraft (JPM) spent its 32k on ~27k of
-# thinking and was cut off. Only the draft gets more, so the other roles' requests (and
-# their cached replies) are unchanged. Opus 5.5's synchronous limit is 128k.
+# thinking and was cut off. Only the draft, its repair and the verifier, which writes out
+# every statement it tests, get more. Opus 5.5's synchronous limit is 128k.
 DRAFT_MAX_TOKENS = 64000
-LONG_ROLES = ("orchestrator_draft", "orchestrator_repair")
+LONG_ROLES = ("orchestrator_draft", "orchestrator_repair", "verifier")
 
 
 class ClaudeLLM:
@@ -120,7 +124,10 @@ class ClaudeLLM:
         self.effort, self.max_tokens = effort, max_tokens
         self.efforts = efforts or {}   # per-role overrides of ``effort``
         self.model = ",".join(f"{r}={m}" for r, m in sorted(self.models.items()))
-        cutoffs = [TRAINING_CUTOFF.get(m) for m in self.models.values()]
+        # The verifier's is kept apart: it judges the memo against the evidence given, and its
+        # cutoff must not change what the drafter is told.
+        self.verifier_cutoff = TRAINING_CUTOFF.get(self.models["verifier"])
+        cutoffs = [TRAINING_CUTOFF.get(m) for r, m in self.models.items() if r != "verifier"]
         self.training_cutoff = None if None in cutoffs else max(c for c in cutoffs if c)
         self.calls: list[dict[str, Any]] = []
 
