@@ -15,7 +15,8 @@ import pytest
 
 from auto_researcher.workstation.claude import PREAMBLE, ClaudeLLM, LLMError, render_inputs, strict_schema
 from auto_researcher.workstation.schemas import DraftMemo, Plan, ResearchNotes
-from auto_researcher.workstation.tools.filings import LakeFilings, passages, rest, spans, unlocated, with_lead
+from auto_researcher.workstation.tools.filings import LakeFilings, note_parts, passages, rest, spans, unlocated, with_lead
+from auto_researcher.workstation.tools.notes import locate_notes
 from auto_researcher.workstation.tools.sections import locate
 from auto_researcher.workstation.tools.hub import HubContext
 from auto_researcher.workstation.tools.market import TickerLakeMetrics
@@ -211,7 +212,53 @@ def test_a_filing_without_its_mdna_is_named(tmp_path):
     assert [d.section for d in tool.documents("ACME", date(2026, 5, 1))][-1] is None   # the rest is searched
     explained = "Sales increased 4% primarily due to price. " * 9
     tool.filings = lambda ticker, as_of: [{**row, "text": risk + explained}]
-    assert tool.gaps("ACME", date(2026, 5, 1)) == []   # it is there, under no heading we know
+    assert not any("MD&A" in g for g in tool.gaps("ACME", date(2026, 5, 1)))   # it is there, under no heading we know
+
+
+NOTE_TITLES = ["Accounting Policies", "Earnings Per Share", "Investments", "Debt", "Income Taxes", "Revenue", "Leases",
+               "Contingencies", "Segment Information"]
+
+
+def _noted(head, filler="The amounts are in millions and the periods are as shown. " * 12):
+    """A 10-Q with notes headed by ``head(number, title)``, and an MD&A with a numbered list."""
+    toc = "".join(f"{head(n, t)}\n{n + 5}\n" for n, t in enumerate(NOTE_TITLES, 1))
+    body = "".join(f"{head(n, t)}\n{filler}See Note 4 for more.\n(2) Includes tax credits.\n" for n, t in enumerate(NOTE_TITLES, 1))
+    mda = f"Item 2. {MDA_TITLE}\n" + "".join(f"{n}. Revenue and debt rose.\n{filler}\n" for n in range(1, 12))
+    return toc + "Balance sheet\n" + body, mda
+
+
+@pytest.mark.parametrize("head", [
+    lambda n, t: f"NOTE {n} \u2014 {t.upper()}", lambda n, t: f"Note {n} \u2013\n{t}", lambda n, t: f"{n}.\n{t.upper()}",
+    lambda n, t: f"{'ABCDEFGHI'[n - 1]}.\n{t.upper()}", lambda n, t: f"({'ABCDEFGHI'[n - 1]}) {t}", lambda n, t: f"{n} {t}"])
+def test_notes_are_found_by_their_numbering_however_they_are_headed(head):
+    notes, mda = _noted(head)
+    text = notes + mda
+    found = locate_notes("10-Q", text, [(len(notes), len(text))])
+    assert [t.split(" ", 2)[2].lower() for t, _, _ in found] == [t.lower() for t in NOTE_TITLES]
+    assert found[0][1] > text.index("Balance sheet") and found[-1][2] == len(notes)     # not the contents, nor the MD&A
+    assert all(a[2] == b[1] for a, b in zip(found, found[1:]))
+
+
+def test_a_list_in_the_mdna_is_not_the_notes_and_missing_notes_are_told_from_unnumbered_ones():
+    _, mda = _noted(lambda n, t: f"{n}. {t}")
+    assert locate_notes("10-K", mda) != [] and note_parts("10-K", "Cover.\n", {}) == []
+    plain = "Income taxes\nUnrecognized tax benefits were $5 million.\n"      # McDonald's numbers none
+    assert note_parts("10-K", plain, {}) == [("notes", None, plain)]
+
+
+def test_notes_come_from_the_10k_and_the_latest_10q_and_their_absence_is_named(tmp_path):
+    tool = LakeFilings(tmp_path)
+    notes, mda = _noted(lambda n, t: f"Note {n}. {t}")
+    lease = notes.replace("Note 7. Leases\nThe", "Note 7. Leases\nLeases not yet commenced were $ 364.6 billion. The")
+    sec = {"I-2": [len(lease), len(lease + mda)]}
+    rows = [{"form": "10-K", "accession": "k", "filing_date": "2026-02-20", "sections": {}, "text": "See Exhibit 13.\n"},
+            {"form": "10-Q", "accession": "q1", "filing_date": "2026-05-01", "sections": sec, "text": lease + mda},
+            {"form": "10-Q", "accession": "q2", "filing_date": "2026-08-01", "sections": sec, "text": lease + mda}]
+    tool.filings = lambda ticker, as_of: rows
+    got = tool.notes("ACME", "leases not yet commenced", date(2026, 9, 1), k=1)
+    assert [(d.doc_id, d.section) for d in got] == [("10-Q:q2#n7.1", "Note 7 Leases")] and "$ 364.6 billion" in got[0].text
+    assert any("10-K filed 2026-02-20 does not contain the notes" in g for g in tool.gaps("ACME", date(2026, 9, 1)))
+    assert not any("10-Q" in g and "the notes" in g for g in tool.gaps("ACME", date(2026, 9, 1)))
 
 
 # -- TickerLake metrics ---------------------------------------------------------------------

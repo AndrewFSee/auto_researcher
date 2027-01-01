@@ -22,11 +22,14 @@ def _terms(text: str) -> set[str]:
 class FixtureFilings:
     version = "fixture-1"
 
-    def __init__(self, documents: list[Document], missing: tuple[str, ...] = ()) -> None:
-        self.documents, self.missing = documents, missing
+    def __init__(self, documents: list[Document], missing: tuple[str, ...] = (), has_notes: bool = False) -> None:
+        self.documents, self.missing, self.has_notes = documents, missing, has_notes
 
     def gaps(self, ticker: str, as_of: date) -> list[str]:
         return list(self.missing)
+
+    def notes(self, ticker: str, query: str, as_of: date, k: int = 2) -> list[Document]:
+        return self.search(ticker, query, as_of, k) if self.has_notes else []
 
     def search(self, ticker: str, query: str, as_of: date, k: int = 5) -> list[Document]:
         q = _terms(query)
