@@ -211,6 +211,104 @@ DNA_DEPRECIATION = "Depreciation"
 DNA_AMORTISATION = ("AdjustmentForAmortization", "AmortizationOfIntangibleAssets")
 
 
+def own_ttm(raw: pd.DataFrame, symbol: str, item: str, concept: str) -> pd.DataFrame | None:
+    """One concept's own TTM values (``value``, ``available_date``) by period end, so a TTM
+    never mixes concepts. ``item`` names the flow the table builder treats it as."""
+    g = raw[(raw["taxonomy"] == "us-gaap") & (raw["concept"] == concept) & (raw["unit"] == "USD")
+            & raw["form_type"].isin(FORMS) & raw["value"].notna() & raw["filed_date"].notna()]
+    if g.empty:
+        return None
+    rows = pd.DataFrame({"symbol": symbol, "item": item, "concept": concept, "priority": 0,
+                         "start": g["start_date"].to_numpy(), "end": g["end_date"].to_numpy(),
+                         "value": g["value"].astype(float).to_numpy(), "filed": g["filed_date"].to_numpy(),
+                         "accn": g["accession_number"].to_numpy()})
+    for col in ("start", "end", "filed"):
+        rows[col] = pd.to_datetime(rows[col]).astype("datetime64[ns]")
+    return build_pit_table(rows[FACT_COLUMNS]).set_index("period_end")
+
+
+REVENUE_TOTAL = "Revenues"
+REVENUE_NET = "RevenuesNetOfInterestExpense"
+REVENUE_BANK = ("InterestIncomeExpenseNet", "NoninterestIncome")
+REVENUE_UTILITY = "RegulatedAndUnregulatedOperatingRevenue"
+REVENUE_RENT = "OperatingLeaseLeaseIncome"
+REVENUE_CONTRACT = ("RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "RevenueFromContractWithCustomerIncludingAssessedTax")
+REVENUE_METRICS = {"revenue_ttm", "revenue_growth", "gross_margin", "operating_margin", "net_margin", "sbc_to_revenue"}
+REVENUE_NOTES = {
+    "bank": "The filing data tags no total revenue, so revenue here is net interest income plus noninterest income.",
+    "rent": "The filing data tags no total revenue, so revenue here is rental (lease) income.",
+}
+
+
+def whole_revenue(raw: pd.DataFrame, symbol: str, table: pd.DataFrame) -> tuple[pd.DataFrame, dict[date, str]]:
+    """``table``'s revenue rows, corrected where they hold only part of the revenue, and for
+    the periods read from parts, which parts (a ``REVENUE_NOTES`` key).
+
+    ``sec_fundamentals.ITEMS["revenue"]`` falls back to revenue from contracts with customers
+    when a filing tags no ``Revenues``. For a lender, a landlord or a utility that is a part:
+    MTB read $1.7B of $10.0B (its net income was $3.0B), AXP $43B of $76B, CPT $13M of $1.6B,
+    and FITB, RF, TFC and DTE read nothing. So each period takes the first of these it has:
+
+    1. ``Revenues``, unless a lender's total (2) is over twice it (ZION tags a fifth of its
+       revenue so);
+    2. a lender's total: revenue net of interest expense, or net interest income plus
+       noninterest income (the two agree, and agree with ``Revenues`` where it is tagged);
+    3. a utility's regulated and unregulated revenue, unless it is under half the contract
+       reading (LNT tags a small part so);
+    4. lease income, where it is larger than the contract reading. Alone it is no total (FITB
+       leases equipment), so it never fills a missing one;
+    5. the contract reading.
+
+    A reading stitched from two concepts (a year of one, a quarter of another) is no
+    company's revenue: FLS read -$3.4B, NTAP $6.5B of $7.4B. It gives way to one concept's own
+    TTM for the period, if that was public as early: the concept with the most TTMs in the two
+    years to then (a newly used tag can be a part, as NTAP's ``Revenues`` is, or count sales
+    between segments, as HAS's does). That module is left unchanged because earlier studies
+    depend on it."""
+    own = {c: o for c in (REVENUE_TOTAL, REVENUE_NET, *REVENUE_BANK, REVENUE_UTILITY, REVENUE_RENT, *REVENUE_CONTRACT)
+           if (o := own_ttm(raw, symbol, "revenue", c)) is not None and len(o)}
+    read = table[table["item"] == "revenue"]
+    now = {r.period_end: (float(r.value), r.available_date) for r in read.itertuples()}
+
+    def at(concept: str, end: pd.Timestamp) -> tuple[float, pd.Timestamp] | None:
+        o = own.get(concept)
+        return (float(o.at[end, "value"]), o.at[end, "available_date"]) if o is not None and end in o.index else None
+
+    def periods(concept: str, end: pd.Timestamp) -> int:
+        ends = own[concept].index
+        return int(((ends <= end) & (ends > end - pd.Timedelta(days=730))).sum())
+
+    out: list[dict] = []
+    parts: dict[date, str] = {}
+    for end in sorted(set(now) | {e for c in (REVENUE_NET, *REVENUE_BANK, REVENUE_UTILITY) if c in own
+                                  for e in own[c].index}):
+        have, kind = now.get(end), ""
+        tagged, nii, other = at(REVENUE_TOTAL, end), *(at(c, end) for c in REVENUE_BANK)
+        new = at(REVENUE_NET, end)
+        if new is None and nii and other:
+            new, kind = (nii[0] + other[0], max(nii[1], other[1])), "bank"
+        if new and tagged and new[0] <= 2 * tagged[0]:
+            new, kind = None, ""
+        if new is None and tagged is None:
+            new = at(REVENUE_UTILITY, end)
+            if new and have and new[0] < have[0] / 2:
+                new = None
+            if new is None and have and (rent := at(REVENUE_RENT, end)) and rent[0] > have[0]:
+                new, kind = rent, "rent"
+        if new is None and have:
+            single = [(c, x) for c in (REVENUE_TOTAL, *REVENUE_CONTRACT) if (x := at(c, end))]
+            early = [(c, x) for c, x in single if x[1] <= have[1]]
+            stitched = all(abs(x[0] - have[0]) > 1.0 for _, x in single)
+            new = max(early, key=lambda cx: periods(cx[0], end))[1] if stitched and early else have
+        if new is None:
+            continue
+        if kind:
+            parts[end.date()] = kind
+        out.append({"symbol": symbol, "item": "revenue", "period_end": end, "available_date": new[1], "value": new[0]})
+    return pd.DataFrame(out, columns=["symbol", "item", "period_end", "available_date", "value"]), parts
+
+
 def depreciation_and_amortization(raw: pd.DataFrame, symbol: str) -> tuple[pd.DataFrame, set[date]]:
     """TTM depreciation and amortisation, in ``build_pit_table``'s columns, and the period
     ends for which only depreciation is tagged.
@@ -232,17 +330,8 @@ def depreciation_and_amortization(raw: pd.DataFrame, symbol: str) -> tuple[pd.Da
     That module is left unchanged because earlier studies depend on it."""
     by: dict[str, pd.DataFrame] = {}
     for concept in (*DNA_TOTAL, DNA_DEPRECIATION, *DNA_AMORTISATION):
-        g = raw[(raw["taxonomy"] == "us-gaap") & (raw["concept"] == concept) & (raw["unit"] == "USD")
-                & raw["form_type"].isin(FORMS) & raw["value"].notna() & raw["filed_date"].notna()]
-        if g.empty:
-            continue
-        rows = pd.DataFrame({"symbol": symbol, "item": "depreciation", "concept": concept, "priority": 0,
-                             "start": g["start_date"].to_numpy(), "end": g["end_date"].to_numpy(),
-                             "value": g["value"].astype(float).to_numpy(), "filed": g["filed_date"].to_numpy(),
-                             "accn": g["accession_number"].to_numpy()})
-        for col in ("start", "end", "filed"):
-            rows[col] = pd.to_datetime(rows[col]).astype("datetime64[ns]")
-        by[concept] = build_pit_table(rows[FACT_COLUMNS]).set_index("period_end")
+        if (o := own_ttm(raw, symbol, "depreciation", concept)) is not None:
+            by[concept] = o
     out: list[dict] = []
     alone: set[date] = set()
     for end in sorted({e for t in by.values() for e in t.index}):
@@ -271,13 +360,14 @@ def depreciation_and_amortization(raw: pd.DataFrame, symbol: str) -> tuple[pd.Da
 
 
 class TickerLakeMetrics:
-    version = "tickerlake-2"
+    version = "tickerlake-3"
 
     def __init__(self, root: Path = TICKERLAKE) -> None:
         self.root = root
         self._tables: dict[str, pd.DataFrame] = {}
         self._raw: dict[str, pd.DataFrame] = {}
         self._depreciation_only: dict[str, set[date]] = {}
+        self._revenue_parts: dict[str, dict[date, str]] = {}
         self._splits: dict[str, pd.Series] = {}
 
     def available(self) -> dict[str, str]:
@@ -293,8 +383,9 @@ class TickerLakeMetrics:
             if len(raw):
                 table = build_pit_table(facts_frame(raw, symbol))
                 dna, self._depreciation_only[symbol] = depreciation_and_amortization(raw, symbol)
-                table = table[table["item"] != "depreciation"]
-                table = pd.concat([table, dna], ignore_index=True) if len(dna) else table
+                revenue, self._revenue_parts[symbol] = whole_revenue(raw, symbol, table)
+                table = table[~table["item"].isin(["depreciation", "revenue"])]
+                table = pd.concat([table, *(x for x in (dna, revenue) if len(x))], ignore_index=True)
             self._tables[symbol] = table
         return self._tables[symbol]
 
@@ -358,9 +449,15 @@ class TickerLakeMetrics:
             out.append(self._metric(f"m{len(names) + len(past) + 1}", "net_income_ttm", "net_income_ttm",
                                     values.get("net_income_ttm"), as_of))
         alone = {e.isoformat() for e in self._depreciation_only.get(ticker, ())}
-        return [m.model_copy(update={"definition": f"{m.definition} {DEPRECIATION_ONLY}"})
-                if m.name.removesuffix("_1y_ago") in EBITDA_METRICS and m.snapshot_id.rsplit("@", 1)[-1] in alone else m
-                for m in out]
+        parts = {e.isoformat(): k for e, k in self._revenue_parts.get(ticker, {}).items()}
+
+        def noted(m: Metric) -> Metric:
+            base, end = m.name.removesuffix("_1y_ago"), m.snapshot_id.rsplit("@", 1)[-1]
+            note = (DEPRECIATION_ONLY if base in EBITDA_METRICS and end in alone
+                    else REVENUE_NOTES[parts[end]] if base in REVENUE_METRICS and end in parts else None)
+            return m.model_copy(update={"definition": f"{m.definition} {note}"}) if note else m
+
+        return [noted(m) for m in out]
 
     def _margin_year_before(self, ticker: str, name: str, now: tuple[float, date, date, str] | None,
                             as_of: date) -> tuple[float, date, date, str] | None:

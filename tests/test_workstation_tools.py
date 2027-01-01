@@ -399,6 +399,52 @@ def test_share_counts_are_put_on_the_split_basis_of_the_prices(tmp_path):
     assert now["share_count_change_1y"][0] == pytest.approx(0.0)              # not +100%
 
 
+def test_revenue_is_the_whole_companys_however_the_filing_tags_it(tmp_path):
+    from auto_researcher.workstation.tools.market import REVENUE_NOTES
+    _tickerlake(tmp_path)
+    base = _facts()
+    rev = base["concept"] == "Revenues"
+    contract, bank = "RevenueFromContractWithCustomerExcludingAssessedTax", ("InterestIncomeExpenseNet", "NoninterestIncome")
+
+    def flow(concept, value, start="2025-01-01", end="2025-12-31", filed="2026-02-20"):
+        return base[rev & (base["end_date"] == "2025-12-31")].assign(
+            concept=concept, value=value * 1e6, start_date=start, end_date=end, filed_date=filed)
+
+    def revenue(*facts, as_of=date(2026, 3, 31), **tags):
+        """TTM revenue (in millions) and the note on it, with these revenue tags only."""
+        pd.concat([base[~rev], *(flow(c, v) for c, v in tags.items()), *facts]).to_parquet(
+            tmp_path / "filings_facts" / "sym_ACME.parquet")
+        m = {x.name: x for x in TickerLakeMetrics(tmp_path).metrics("ACME", ["revenue_ttm", "net_margin"], as_of)}
+        notes = [next((k for k, n in REVENUE_NOTES.items() if n in m[x].definition), None) for x in ("revenue_ttm", "net_margin")]
+        assert notes[0] == notes[1]
+        return None if m["revenue_ttm"].value is None else round(m["revenue_ttm"].value / 1e6), notes[0]
+
+    nii, other = bank
+    # MTB tags only its fees as contract revenue; FITB tags no revenue; AXP tags revenue net of interest.
+    assert revenue(**{contract: 170, nii: 708, other: 288}) == (996, "bank")
+    assert revenue(**{nii: 720, other: 354, "OperatingLeaseLeaseIncome": 8}) == (1074, "bank")
+    assert revenue(**{contract: 431, "RevenuesNetOfInterestExpense": 760, nii: 184, other: 576}) == (760, None)
+    # A tagged total stands (RJF: gross of interest), unless it is a small part of the bank's (ZION).
+    assert revenue(Revenues=1699, **{nii: 223, other: 1302}) == (1699, None)
+    assert revenue(Revenues=69, **{nii: 269, other: 104}) == (373, "bank")
+    # CPT: rent, not fees. Lease income alone, or smaller than the contract revenue, is no total.
+    assert revenue(**{contract: 1, "OperatingLeaseLeaseIncome": 157}) == (157, "rent")
+    assert revenue(**{contract: 900, "OperatingLeaseLeaseIncome": 20}) == (900, None)
+    assert revenue(OperatingLeaseLeaseIncome=20) == (None, None)
+    # Utilities: NEE's total stands beside a larger contract figure, LNT's tag is a small part.
+    assert revenue(**{contract: 2300, "RegulatedAndUnregulatedOperatingRevenue": 2096}) == (2096, None)
+    assert revenue(**{contract: 398, "RegulatedAndUnregulatedOperatingRevenue": 8}) == (398, None)
+    assert revenue(RegulatedAndUnregulatedOperatingRevenue=1581) == (1581, None)
+
+    # NTAP: a newly used, smaller "Revenues" beside the contract tag made a TTM of two concepts.
+    q = ("2026-01-01", "2026-03-31", "2026-05-01")
+    year_ago = flow(contract, 156, "2025-01-01", "2025-03-31", "2025-05-01")
+    old = flow(contract, 657, "2024-01-01", "2024-12-31", "2025-02-20")
+    mixed = [old, year_ago, flow(contract, 692), flow("Revenues", 624), flow(contract, 203, *q), flow("Revenues", 182, *q),
+             flow("Revenues", 140, "2025-01-01", "2025-03-31", "2026-05-01")]
+    assert revenue(*mixed, as_of=date(2026, 5, 15)) == (692 + 203 - 156, None)
+
+
 def test_ebitda_counts_amortisation_however_the_filing_tags_it(tmp_path):
     from auto_researcher.workstation.tools.market import DEPRECIATION_ONLY, depreciation_and_amortization
     _tickerlake(tmp_path)
