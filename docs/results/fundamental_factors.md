@@ -6,6 +6,12 @@ Run log: the first complete run crashed while writing this report (a naming bug 
 
 Universe: 420 current S&P 500 members (from their add dates; no financials or captive-finance industrials). Survivorship bias remains.
 
+> **Note added 2026-12-31 (by hand; the results below are as first published).** The study's revenue and depreciation inputs have gaps: revenue can read only part of a company's total, and depreciation leaves out amortization where a filing tags the two separately. The unchanged script was rerun on the original data and on corrected data (`whole_revenue` and `depreciation_and_amortization` in `workstation/tools/market.py`), with 419 of the 420 stocks (CTVA was excluded after publication).
+>
+> * No factor, composite or valuation-gap verdict changes. Accruals uses neither input; gross profitability keeps a rank correlation of 0.999 with its original values.
+> * **The growth forecast result is borderline, not a clear yes.** Its edge over B2 goes from +0.169 (t 2.15) to +0.164 (t 1.98), just under the pre-registered 2.0. It was fragile before the correction too: with a random 10% of stocks left out, t fell below 2.0 in 6 of 12 runs on the original data and 9 of 12 on the corrected data. The forecast beats B2 in 21 of 27 quarters on both.
+> * `data/sec_fundamentals.py` is unchanged, so that this study can be reproduced.
+
 ## Verdicts (21-day horizon)
 
 * `gross_profitability` (expected sign +): dev IC +0.0040 (t +0.34), holdout IC +0.0101 (t +0.60): **not supported**

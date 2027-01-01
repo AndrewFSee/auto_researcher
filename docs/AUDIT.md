@@ -162,8 +162,9 @@ found no edge in the agent's FinBERT signal.
    ([sec_fundamentals_validation.md](results/sec_fundamentals_validation.md):
    11% of revenue figures were later restated by more than 1%). A
    pre-registered round 3 ([fundamental_factors.md](results/fundamental_factors.md))
-   found only accruals supported, weakly; an ML growth forecast beats naive
-   forecasts, and its valuation gap was the strongest signal tested but did
+   found only accruals supported, weakly; an ML growth forecast's edge over
+   naive forecasts is borderline (t 2.18 as published, 1.98 on corrected inputs,
+   against a bar of 2.0), and its valuation gap was the strongest signal tested but did
    not clear the pre-registered bar against a naive-forecast gap. Re-test the
    gap once more holdout accrues (no changes to the model) before relying on
    it. The legacy, non-point-in-time `data/finagg_fundamentals.py` has been removed.
