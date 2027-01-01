@@ -1288,3 +1288,47 @@ def test_a_value_named_twice_prints_once_and_a_case_goes_by_its_number():
     assert _tidy("Case k1, margins hold. Signs of k1. In the first (k2), growth. Case 3 (k3): flat [k1].") == (
         "Case 1, margins hold. Signs of case 1. In the first (case 2), growth. Case 3: flat [k1].")
     assert PIPELINE_WORDS.search("The workstation's total-debt metric") and not PIPELINE_WORDS.search("our debt figure")
+
+
+def test_numbers_printed_without_a_leading_zero_are_read():
+    from auto_researcher.workstation.calc import evaluate
+    from auto_researcher.workstation.gates import numbers_in
+    row = "Net interest income .49 % — % .79 % (.02) % (1.83) % .80 %"     # a bank's rate-sensitivity table
+    assert [round(n.value, 4) for n in numbers_in(row)] == [0.0049, 0.0079, 0.0002, 0.0183, 0.0080]
+    assert numbers_in("See Note 3.5.2, file.49 and version 1.2.") == numbers_in("See Note 3.5.2, file and version 1.2.")
+    claims = {"f1": _claim("Sensitivity.", row, doc=TEN_Q, cid="f1")}
+    assert evaluate('f1[".49"] / 100', {}, {}, claims)[0] == pytest.approx(0.0049)
+    assert evaluate('f1["0.49"] / 100', {}, {}, claims)[0] == pytest.approx(0.0049)
+
+
+def test_net_income_above_revenue_is_flagged_and_leaves_no_valuation():
+    from auto_researcher.workstation.gates import check_plausible
+    from auto_researcher.workstation.normalise import normalise
+    from auto_researcher.workstation.schemas import Normalisation
+    from auto_researcher.workstation.valuation import ready
+    def facts(revenue, income):
+        return [*METRICS, metric("m4", "revenue_ttm", revenue, "usd"), metric("m5", "net_income_ttm", income, "usd"),
+                metric("m6", "market_cap", 31.6e9, "usd")]
+    mtb, fine = facts(1.703e9, 3.033e9), facts(9.5e9, 3.033e9)
+    assert check_plausible(fine) == [] and ready(fine) and not ready(mtb)
+    assert check_plausible([metric("m7", "net_margin", 1.78, "pct")])[0].ref == "m7"     # margin alone shows it
+    assert check_plausible([metric("m7", "net_margin", None, "pct")]) == []
+    # The drafter is told, and a memo with no valuation is not blocked for lacking one.
+    packet, _, llm = run(metrics=mtb, valuation=True, plan={**PLAN, "metrics": [m.name for m in mtb]})
+    assert codes(packet) == ["implausible_input"] and not packet.flags[0].blocking and packet.flags[0].ref == "m4"
+    told = next(c for c in llm.calls if c["role"] == "orchestrator_draft")["inputs"]["input_flags"]
+    assert len(told) == 1 and told[0].startswith("implausible_input (m4)")
+    # A net margin without one-offs (n5) would rest on the same revenue.
+    norm = Normalisation.model_validate({"one_offs": [{
+        "id": "o1", "description": "Charge", "amount": "m5 * 0.1", "effect": "charge", "basis": "after_tax",
+        "period_end": "2026-09-30", "months": 3}]})
+    assert "n5" not in {m.id for m in normalise(norm, mtb, [], {}, {}, AS_OF)[0]}
+    assert "n5" in {m.id for m in normalise(norm, fine, [], {}, {}, AS_OF)[0]}
+
+
+def test_a_blocked_draft_gets_a_second_repair_when_the_first_brings_a_new_fault():
+    still_bad = {"fixes": [{"ref": "p2", "paragraph": para("Leverage", "Net debt is 2.9x EBITDA.", ["f2", "b2"], ["m3"])}]}
+    good = {"fixes": [{"ref": "p2", "paragraph": GOOD[1]}]}
+    packet, state, llm = run(drafts=[BAD_P2], repairs=[still_bad, good], max_redrafts=2)
+    assert codes(packet) == [] and len(state.drafts) == 3
+    assert "2.9x" in str([c for c in llm.calls if c["role"] == "orchestrator_repair"][1]["inputs"]["problems"])

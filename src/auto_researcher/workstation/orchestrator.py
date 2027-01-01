@@ -82,12 +82,15 @@ DRAFT_TASK = (
     "reconciliation, leaving out amortisation and other costs that recur every period. Code takes them out of "
     "TTM net income and returns each item after tax (o1, o2, ...), net income without them (n1), P/E without "
     "them (n2), the change in net income from excluding them (n3), the tax rate it applied to pre-tax items (n4) "
-    "and the net margin without them on TTM revenue (n5). "
+    "and the net margin without them on TTM revenue (n5, not computed when net income is more than revenue). "
     "State n1 and n2 beside the reported figures, rather than saying the items may flatter earnings: you "
     "cannot know their values, so write the id where the value goes ('P/E excluding the listed items (n2) "
     "against 36.2x reported') and code prints the value beside it, as it does for any calculation whose "
     "value you leave out. Call them earnings and P/E 'excluding the listed items', never underlying or "
-    "normalised; say which quoted one-offs you left in and why, giving each one's period: an item you say "
+    "normalised, and say the adjustment is partial: it covers only items the quoted excerpts give, and the "
+    "filings may hold others. Name any line of a quoted reconciliation you left out ('Other', a small "
+    "settlement), and call the timing our reading when you placed an item in the window by subtraction or "
+    "inference. Say which quoted one-offs you left in and why, giving each one's period: an item you say "
     "you left in must also lie inside the TTM window, and one whose period ends before the window (a charge "
     "in a quarter more than a year before the TTM end) is neither listed nor left in, so say it falls outside. "
     "For an acquisition or other dated charge, check its quarter against the window before placing it. When a "
@@ -126,7 +129,10 @@ VALUATION_TASK = (
     "value it implies at its P/E (k1r), before dividends and buybacks; likewise k2 and k3. Write these ids "
     "where their values go and cite them in metric_ids; code prints the values. Metrics and context readings "
     "you can see are written as figures. For each case, name early signs within the 12 months that would be "
-    "consistent with it: a figure in the next 10-Q, a stated risk, a margin line. Call them signs, not proof: "
+    "consistent with it: a figure in the next 10-Q, a stated risk, a margin line. List "
+    "a sign under a case only if it bears on what that case assumes (its revenue, its margin or its P/E), and "
+    "say which: an export hold is no sign of a falling metal price, so a risk the case does not assume belongs "
+    "with the risks. Call them signs, not proof: "
     "one quarter cannot confirm a 12-month path, a net margin or an ending P/E. A case that holds today's TTM "
     "margin while that margin includes a listed one-off charge or gain assumes the one-off recurs: say so, "
     "or take the margin excluding the listed items (n5, which a case formula can use) instead, with the P/E "
@@ -134,11 +140,11 @@ VALUATION_TASK = (
     "a case that takes the year-ago or another margin assumes that margin, not the items behind it. Write a case's P/E as the level "
     "it ends at ('the P/E falls to k3x'), never as the size of a change ('falls by an assumed amount (k3x)'). "
     "If TTM "
-    "revenue, net income or market cap is missing, leave valuation empty and say so in a limitations paragraph."
+    "revenue, net income or market cap is missing, or input_flags says net income is more than revenue, leave valuation empty and say so in a limitations paragraph."
 )
 # Problems found before drafting that the memo must disclose (the pilot's limitations
 # paragraphs left out a missing-filing-text flag the drafter was never shown).
-INPUT_FLAGS = ("missing_input", "stale_input", "llm_lookahead")
+INPUT_FLAGS = ("missing_input", "stale_input", "implausible_input", "llm_lookahead")
 
 
 def prompt_version(draft_task: str = DRAFT_TASK) -> str:
@@ -178,10 +184,11 @@ def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> l
 
 class Workstation:
     def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
-                 max_redrafts: int = 1, paragraphs: int | None = None, repair: bool = True,
+                 max_redrafts: int = 2, paragraphs: int | None = None, repair: bool = True,
                  verify: bool = False, verify_repair: bool = False, valuation: bool = False) -> None:
         # A failed draft is repaired (only the paragraphs its checks name) or, with
-        # repair=False, redrafted whole; max_redrafts bounds either.
+        # repair=False, redrafted whole; max_redrafts bounds either. Two, because a repair can
+        # fix one fault with another (DOC and USB, 2026-12-29), and a blocked memo is never verified.
         self.llm, self.max_redrafts, self.repair = llm, max_redrafts, repair
         # verify: after the gates pass, the verifier's findings become advisory flags for the
         # reviewer. verify_repair: its faults also go to one repair first. Off here, on in
@@ -230,6 +237,7 @@ class Workstation:
         state.write("gate", "claim_quotes", {**added_f, **added_b})
         state.add_flags("gate", fq_f + fq_b)
         state.add_flags("gate", gates.check_inputs(state.metrics, state.context, request.as_of))
+        state.add_flags("gate", gates.check_plausible(state.metrics))
         state.add_flags("gate", gates.check_coverage(plan, state.retrieval, state.metrics, state.context))
         state.add_flags("gate", gates.check_text_vs_numbers(list(state.documents.values()), state.metrics))
         state.add_flags("gate", [Flag(code="missing_input", ref="filings", stage="inputs", message=m)

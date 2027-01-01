@@ -39,6 +39,7 @@ import ast
 import math
 
 from .calc import CalcError, evaluate
+from .gates import income_above_revenue
 from .schemas import Claim, ContextItem, DraftMemo, Flag, Metric, Valuation
 
 NEEDS = ("revenue_ttm", "net_income_ttm", "market_cap")
@@ -75,9 +76,9 @@ def _adjusted(expr: str) -> bool:
 
 
 def ready(metrics: list[Metric]) -> bool:
-    """Whether the inputs for a valuation have values."""
+    """Whether the inputs for a valuation have values, and revenue that can carry a margin."""
     by_name = {m.name: m for m in metrics}
-    return all((m := by_name.get(n)) is not None and m.value is not None and m.value > 0 for n in NEEDS)
+    return income_above_revenue(metrics) is None and all((m := by_name.get(n)) is not None and m.value is not None and m.value > 0 for n in NEEDS)
 
 
 def value(val: Valuation | None, metrics: list[Metric], context: list[ContextItem], claims: dict[str, Claim],
@@ -91,8 +92,8 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
         flags.append(Flag(code="valuation_rejected", ref=ref, stage=stage, message=message))
 
     if not ready(metrics):
-        reject("valuation", "a valuation needs positive TTM revenue, TTM net income and market cap, and one of "
-                            "them is missing: leave valuation empty and say so in a limitations paragraph")
+        reject("valuation", "a valuation needs positive TTM revenue, TTM net income and market cap, with net "
+                            "income below revenue, and these inputs do not give that: leave valuation empty and say so in a limitations paragraph")
         return [], flags
     m_by_id, c_by_id = {m.id: m for m in metrics}, {c.id: c for c in context}
     by_name = {m.name: m for m in metrics}
@@ -107,7 +108,9 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
             return None
         if not bounds[0] < v <= bounds[1]:
             reject(ref, f"{what} {expr!r} is {v:.3g}, outside {bounds[0]:g} to {bounds[1]:g}"
-                        + (" (a fraction: 3% is 0.03)" if bounds[1] <= 1 else ""))
+                        + (" (a fraction: 3% is 0.03)" if bounds[1] <= 1 else "")
+                        + ("; earnings this small give no usable multiple: pair the reported net margin with the "
+                           "reported P/E, or leave the case out" if bounds == PE and v > bounds[1] else ""))
             return None
         return v, used
 

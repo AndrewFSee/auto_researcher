@@ -33,6 +33,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from .calc import CalcError, evaluate
+from .gates import income_above_revenue
 from .schemas import Claim, ContextItem, Document, Flag, Metric, Normalisation
 
 STATUTORY_RATE = 0.21
@@ -156,7 +157,7 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
                        "tax rate for pre-tax one-offs (none is listed, so it was not applied)", rate, "pct", ni, rate_used,
                        f"{rate_note[0].upper()}{rate_note[1:]}."
                        + ("" if taxed_any else " Every item listed is quoted after tax, so no figure uses it."), rate_formula))
-    if rev is not None and rev.value:
+    if not income_above_revenue(metrics) and rev is not None and rev.value:
         out.append(_metric("n5", f"net margin TTM excluding the listed one-offs ({label})", clean / rev.value, "pct",
                            ni, [ni.id, rev.id, *ids],
                            "TTM net income without the one-offs (n1) over TTM revenue: the net margin a case "

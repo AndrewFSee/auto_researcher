@@ -130,6 +130,7 @@ break detection on the stock's returns.
 | `after_as_of` | yes | evidence or data is dated after `as_of` |
 | `stale_input` | no | data older than its freshness limit |
 | `missing_input` | no | a planned input could not be fetched, or metrics use a filing newer than any filing text retrieved (price-based metrics, dated at the last close, do not count) |
+| `implausible_input` | no | TTM net income is above TTM revenue, so the revenue figure cannot carry a margin; the memo says so and has no valuation section |
 | `bear_case_dropped` | yes | a bear-case claim neither appears nor is listed as omitted |
 | `skill_not_stated` | yes | a paragraph uses a forecast or signal that has no measured track record (the packet prints the record next to every paragraph that cites one) |
 | `possible_injection` | yes | retrieved text contains instruction-like content |
@@ -1351,6 +1352,32 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      Rerun of FCX, QCOM and COP from their first drafts (`pilots/2026-10-15_3_both_check.json`,
      $0): FCX p11 and QCOM p2 are now faulted and repaired, and COP passes the gates and has
      five paragraphs repaired. Not yet marked by a jury.
+   - Version Q (2026-12-29): the error rate of the workflow as it stands, on companies drawn at
+     random (seeded: seven sectors, then the first company in each sector's random order that no
+     memo covers and whose data is complete): USB DOC BAX MNST NEM FANG HPQ. One version only.
+     - MTB was drawn first for financials and passed over: its trailing revenue ($1.7B) is
+       below its net income ($3.0B). A scan of the S&P 500 finds the same in HBAN and CPT and
+       nowhere else (496 companies with both figures). Now flagged (`implausible_input`).
+     - Two of the seven were blocked, by faults of ours. USB: bank tables print ".49 %", which
+       the number reader skipped, so right figures matched nothing; now read. DOC: a case's P/E
+       without one-offs was 257, over the limit of 200, and the one repair broke another rule;
+       the message now says what to do and a blocked draft gets two repairs. Both were rerun
+       after the fixes and pass; the other five memos predate them and did not need them.
+     - Marks (2026-12-31): 16/88 not right (18%, 95% interval 12 to 28%), all over; no wrong, no
+       unsure. All seven useful with edits. FANG had none, BAX and DOC four each.
+     - Four of the 16 (BAX p7, p10; DOC p11; HPQ p10) say a market model's record ("switched on in
+       1998, 2000 and 2007", "AUC 0.936", "24 of 27 years") is not in the evidence. It is, as
+       `track_record`, on the page and in the copies the jury reads. Three rest on that alone;
+       BAX p10 has a second ground. Without those three: 13/88 (15%, 9 to 24%).
+     - Earnings quality is the weak section, 7/20; the rest 9/68. Recurring: adjusted earnings
+       called more complete than the excerpts allow (BAX p4, DOC p5, NEM p3), and signs that do
+       not belong to their 12-month case (HPQ p15, NEM p13; FCX p13, p14 in Version P).
+     - Five paragraphs still carried a verifier finding: 3 not right. Of the 83 without, 13.
+     - After the marks: the drafter must call the adjusted earnings partial and name what it left
+       out, and list under a case only signs that bear on what the case assumes; net income above
+       revenue is flagged, and such a memo has no price-implies figures or cases (MTB's 178% net
+       margin would have blocked it). Two live memos (`pilots/2026-10-15_2_lastfix.json`, $0): MTB
+       and NEM pass the gates and do all three. Not marked by a jury; no more jury rounds planned.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
