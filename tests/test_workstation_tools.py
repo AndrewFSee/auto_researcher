@@ -101,6 +101,7 @@ def test_claude_client_routes_roles_validates_and_costs():
     d = cheap.params("orchestrator_draft", "t", {}, Plan)
     assert d["model"] == "claude-sonnet-5-5" and d["output_config"]["effort"] == "medium"
     assert llm.training_cutoff == date(2026, 7, 1)
+    assert llm.verifier_cutoff == date(2026, 11, 1)   # Opus 5.6, kept apart
 
 
 # -- filings ------------------------------------------------------------------------------

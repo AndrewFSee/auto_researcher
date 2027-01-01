@@ -331,6 +331,28 @@ def check_inputs(metrics: list[Metric], context: list[ContextItem], as_of: date,
     return flags
 
 
+def income_above_revenue(metrics: list[Metric]) -> Metric | None:
+    """The metric that shows TTM net income above TTM revenue, if any. The SEC facts of some
+    companies tag only part of their revenue (MTB: $1.7B beside $3.0B of net income, its
+    interest income left out), and every margin and growth rate on that revenue is wrong."""
+    by_name = {m.name: m for m in metrics if m.value is not None}
+    ni, rev, margin = (by_name.get(n) for n in ("net_income_ttm", "revenue_ttm", "net_margin"))
+    if ni and rev and ni.value is not None and rev.value is not None and ni.value > max(rev.value, 0):
+        return rev
+    return margin if margin and margin.value is not None and margin.value > 1 else None
+
+
+def check_plausible(metrics: list[Metric]) -> list[Flag]:
+    bad = income_above_revenue(metrics)
+    if bad is None:
+        return []
+    return [Flag(code="implausible_input", ref=bad.id, stage="inputs",
+                 message="TTM net income is more than TTM revenue: the revenue figure probably leaves out part of "
+                         "the company's revenue, or earnings hold a large gain from outside it. Do not rely on "
+                         "revenue_ttm, or on a growth rate, margin or ratio built on it: use the revenue the "
+                         "filings quote, if they do")]
+
+
 def check_coverage(plan: Plan, retrieval: dict[str, list[str]], metrics: list[Metric],
                    context: list[ContextItem]) -> list[Flag]:
     flags = [Flag(code="missing_input", ref=s.id, stage="inputs", message=f"no filing text found for {s.title!r}")
@@ -369,8 +391,9 @@ def check_lookahead(as_of: date, training_cutoff: date | None) -> list[Flag]:
 
 # -- numbers -------------------------------------------------------------------------
 
+# The whole part may be missing: banks' tables print ".49 %" and "(.02) %" (USB).
 _NUM = re.compile(
-    r"(?<![\w.\-/–—])(-?)(\$?)(?>(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?)(?:\s*\)(?=\s*%))?"
+    r"(?<![\w.\-/–—])(-?)(\$?)(?>(\d{1,3}(?:,\d{3})+|\d+|(?=\.\d))(?:\.(\d+))?)(?:\s*\)(?=\s*%))?"
     r"(?:\s*(bps\b|bp\b|basis[\s-]+points?\b|percentage[\s-]+points?\b|pp\b|ppts?\b|points?\b|pts?\b"
     r"|%|percent\b|x\b|×|tn\b|trillion\b|t\b|bn\b|billion\b|b\b|million\b|mn\b|m\b|thousand\b|k\b))?(?![\w\-/.–—]\w)",
     re.I,
@@ -421,7 +444,7 @@ def number_spans(text: str) -> list[tuple[Number, int, int]]:
         if suffix == "X":
             continue
         suffix = _suffix(suffix)
-        n = float(whole.replace(",", "") + ("." + frac if frac else ""))
+        n = float((whole.replace(",", "") or "0") + ("." + frac if frac else ""))
         if not suffix and not frac and "," not in whole and (n < 10 or 1900 <= n <= 2100):
             continue
         half = 0.5 * 10 ** -len(frac)

@@ -5,8 +5,8 @@ often it agrees with them.
     python scripts/workstation_verify.py data/workstation/pilots/2026-10-15_10.json \
         --marks data/workstation/review/marks/2026-10-15_10
 
-Each memo's final draft is checked through the Message Batches API (Sonnet 5.5; half
-price; replies cached, so a rerun costs nothing). Results go to
+Each memo's final draft is checked by both verifiers (`verify.py`)
+through the Message Batches API (half price; replies cached, so a rerun costs nothing). Results go to
 data/workstation/verify/<run>.json (or <label>/<run>.json). Saved runs are never changed. Runs made before
 metrics and context items carried definitions get them from the tools' catalogues, by
 name: they are fixed text, not data of the run.

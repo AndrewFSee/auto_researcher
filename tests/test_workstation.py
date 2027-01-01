@@ -7,7 +7,7 @@ tool must keep these passing.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -343,7 +343,7 @@ def test_a_length_target_reaches_only_the_draft():
 
 def test_verifier_sees_quotes_values_and_definitions_but_not_claim_wording():
     from auto_researcher.workstation.schemas import Claim, DraftMemo
-    from auto_researcher.workstation.verify import Verification, Verifier, to_flags, verify_inputs
+    from auto_researcher.workstation.verify import Verification, Verifier, pooled, to_flags, verify_inputs
     claims = {"f1": Claim(id="f1", text="DRAFTER WORDING", evidence=FILING["claims"][0]["evidence"])}
     calc = metric("c1", "cash conversion", 0.839, "ratio").model_copy(
         update={"source": "calculation: m2 * 1", "snapshot_id": "calc:m2"})
@@ -355,11 +355,16 @@ def test_verifier_sees_quotes_values_and_definitions_but_not_claim_wording():
     assert "DRAFTER WORDING" not in str(got) and got[0]["quotes"][0]["form"] == "10-K"
     assert [m["id"] for m in got[0]["metrics"]] == ["c1", "m2"]   # a calculation brings its inputs
     assert got[0]["metrics"][0]["formula"] == "m2 * 1" and got[0]["metrics"][1]["definition"].startswith("cash")
-    reply = {"paragraphs": [{"ref": "p1", "verdict": "over", "issues": [
-        {"kind": "overreach", "sentence": "Conversion was 84%.", "why": "one year only"}]}]}
-    check = Verifier(ScriptedLLM({"verifier": reply})).run(memo, claims, [m2, calc], [MACRO], {MDA.doc_id: MDA},
+    pool = pooled([*got, {**got[0], "ref": "p2"}], only={"p2"})   # evidence once, whoever cites it
+    assert [p["ref"] for p in pool["paragraphs"]] == ["p2"] and len(pool["evidence"]["quotes"]) == len(got[0]["quotes"])
+    assert pool["paragraphs"][0]["cites"] == ["f1", "c1", "m2", "x1"] and "quotes" not in pool["paragraphs"][0]
+    reply = {"paragraphs": [{"ref": "p1", "verdict": "right", "checks": [   # the verdict follows the checks
+        {"statement": "Conversion was 84%.", "evidence": "one year only", "status": "beyond"},
+        {"statement": "It is a ratio.", "evidence": "m2", "status": "holds"}]}]}
+    cited = {"paragraphs": [{"ref": "p1", "verdict": "right", "issues": []}]}
+    check = Verifier(ScriptedLLM({"verifier": reply, "second_verifier": cited})).run(memo, claims, [m2, calc], [MACRO], {MDA.doc_id: MDA},
                                                            AS_OF.isoformat())
-    assert isinstance(check, Verification)
+    assert isinstance(check, Verification) and check.paragraphs[0].verdict == "over"
     flags = to_flags(check)
     assert [(f.code, f.ref, f.blocking) for f in flags] == [("unsupported_statement", "p1", False)]
 
@@ -410,9 +415,10 @@ def test_calculations_may_use_earlier_calculations_in_any_order():
 
 
 
-def _verified(verifier, repairs=None, drafts=None, verify_repair=True):
+def _verified(verifier, repairs=None, drafts=None, verify_repair=True, second=None):
     replies = {"orchestrator_plan": PLAN, "filing_analyst": FILING, "bear_analyst": BEAR,
-               "orchestrator_draft": drafts or [draft()], "verifier": verifier}
+               "orchestrator_draft": drafts or [draft()], "verifier": verifier,
+               "second_verifier": second or [RIGHT] * len(verifier)}
     if repairs:
         replies["orchestrator_repair"] = repairs
     llm = ScriptedLLM(replies)
@@ -422,8 +428,8 @@ def _verified(verifier, repairs=None, drafts=None, verify_repair=True):
     return packet, state, llm
 
 
-OVER_P3 = {"paragraphs": [{"ref": "p3", "verdict": "over", "issues": [
-    {"kind": "unsupported", "sentence": "The largest customer is about 18% of net sales.", "why": "says 'about'"}]}]}
+OVER_P3 = {"paragraphs": [{"ref": "p3", "verdict": "over", "checks": [
+    {"statement": "The largest customer is about 18% of net sales.", "evidence": "says 'about'", "status": "beyond"}]}]}
 RIGHT = {"paragraphs": []}
 
 
@@ -440,11 +446,57 @@ def test_the_verifiers_faults_are_repaired_and_only_changed_paragraphs_rechecked
 
 def test_a_verifier_repair_that_breaks_the_gates_is_reverted_and_the_finding_stays():
     bad_p3 = para("Downside risks", "The largest customer is about 25% of net sales.", ["b1"])
-    packet, state, llm = _verified([OVER_P3], repairs=[{"fixes": [{"ref": "p3", "paragraph": bad_p3}]}])
+    bad = {"fixes": [{"ref": "p3", "paragraph": bad_p3}]}
+    packet, state, llm = _verified([OVER_P3], repairs=[bad, bad])   # the second repairs what the first broke
     assert codes(packet) == ["unsupported_statement"] and not packet.review_required
     assert state.drafts[-1].paragraphs[2].text == GOOD[2]["text"]
     assert any(e["event"] == "verifier_repair_reverted" for e in state.audit)
     assert sum(c["role"] == "verifier" for c in llm.calls) == 1
+
+
+def test_a_paragraph_either_verifier_faults_is_repaired():
+    found = {"paragraphs": [{"ref": "p1", "verdict": "right", "issues": []}, {"ref": "p3", "verdict": "wrong", "issues": [
+        {"kind": "direction", "sentence": "The largest customer is about 18%.", "why": "the quote says otherwise"}]}]}
+    first = {"paragraphs": [{"ref": "p1", "verdict": "right", "checks": []}]}
+    fixed_p3 = para("Downside risks", "The largest customer is 18% of net sales.", ["b1"])
+    packet, state, llm = _verified([first, RIGHT], second=[found, RIGHT],
+                                   repairs=[{"fixes": [{"ref": "p3", "paragraph": fixed_p3}]}])
+    assert codes(packet) == [] and state.drafts[-1].paragraphs[2].text == fixed_p3["text"]
+    assert [(p.ref, p.verdict) for p in state.verifications[0].paragraphs] == [("p1", "right"), ("p3", "wrong")]
+    event = next(e for e in state.audit if e["event"] == "faulted")
+    assert event["verifier"] == [] and event["second_verifier"] == ["p3"]
+    again = [c["inputs"]["paragraphs"] for c in llm.calls if c["role"] == "second_verifier"][1]
+    assert [p["ref"] for p in again] == ["p3"] and "quotes" in again[0]      # each paragraph with its own evidence
+
+
+def test_a_verifier_repair_that_breaks_a_gate_gets_one_repair_of_that():
+    fixes = [{"fixes": [{"ref": "p3", "paragraph": para("Downside risks", text, ["b1"])}]} for text in
+             ("The largest customer is about 25% of net sales.", "The largest customer is 18% of net sales.")]
+    packet, state, llm = _verified([OVER_P3, RIGHT], repairs=fixes)
+    assert codes(packet) == [] and state.drafts[-1].paragraphs[2].text == "The largest customer is 18% of net sales."
+    first, second = [c for c in llm.calls if c["role"] == "orchestrator_repair"]
+    assert first["task"].startswith("A second reader") and second["task"].startswith("A draft memo failed")
+    assert second["inputs"]["memo"][2]["text"] == "The largest customer is about 25% of net sales."
+
+
+def test_a_verifier_repair_may_change_the_one_offs_and_cases_a_faulted_paragraph_states():
+    from auto_researcher.workstation.repair import verifier_scope
+    from auto_researcher.workstation.schemas import DraftMemo
+    memo = DraftMemo.model_validate(draft([para("EQ", "a", ["f1"], ["n1"]), para("Price", "b", ["f1"], ["k2r"]),
+                                           para("Leverage", "c", ["f2"], ["m3"])]))
+    assert verifier_scope(memo, {"p1"}) == {"p1", "normalisation"}
+    assert verifier_scope(memo, {"p2", "p3"}) == {"p2", "p3", "valuation"}
+
+
+def test_a_verifier_trained_past_the_as_of_date_is_flagged_without_telling_the_drafter():
+    llm = ScriptedLLM({"orchestrator_plan": PLAN, "filing_analyst": FILING, "bear_analyst": BEAR,
+                       "orchestrator_draft": [draft()], "verifier": [RIGHT], "second_verifier": [RIGHT]})
+    llm.verifier_cutoff = AS_OF + timedelta(days=17)
+    packet, _ = Workstation(llm, FixtureFilings([MDA, RISKS]), FixtureMetrics(METRICS), FixtureContext([MACRO]),
+                            verify=True).run(Request(ticker="ACME", as_of=AS_OF, question="q"))
+    assert [(f.code, f.ref) for f in packet.flags] == [("llm_lookahead", "verifier")]
+    sent = next(c for c in llm.calls if c["role"] == "orchestrator_draft")
+    assert "llm_lookahead" not in str(sent["inputs"]["input_flags"])
 
 
 def test_by_default_the_verifiers_faults_are_flagged_not_repaired():
@@ -764,6 +816,10 @@ def test_one_offs_are_taxed_signed_and_taken_out_of_ttm_net_income():
     # With no quoted rate, a pre-tax item is taxed at 21%, and the definitions say it is assumed.
     got, _ = _normalise([_one_off("o1", 'f1["100"] * 1e6')])
     assert got["o1"].value == pytest.approx(79e6) and "assumption" in got["n1"].definition
+    assert got["n4"].name == "tax rate applied to the pre-tax one-offs"
+    # With only after-tax items the rate is still there to cite, and says it was not used.
+    got, _ = _normalise([_one_off("o1", 'f2["50"] * 1e6', effect="gain", basis="after_tax")])
+    assert got["n4"].value == pytest.approx(0.21) and "not applied" in got["n4"].name
 
 
 def test_a_one_off_outside_the_ttm_window_or_not_in_a_quote_is_rejected_and_blocks():
@@ -1232,3 +1288,47 @@ def test_a_value_named_twice_prints_once_and_a_case_goes_by_its_number():
     assert _tidy("Case k1, margins hold. Signs of k1. In the first (k2), growth. Case 3 (k3): flat [k1].") == (
         "Case 1, margins hold. Signs of case 1. In the first (case 2), growth. Case 3: flat [k1].")
     assert PIPELINE_WORDS.search("The workstation's total-debt metric") and not PIPELINE_WORDS.search("our debt figure")
+
+
+def test_numbers_printed_without_a_leading_zero_are_read():
+    from auto_researcher.workstation.calc import evaluate
+    from auto_researcher.workstation.gates import numbers_in
+    row = "Net interest income .49 % — % .79 % (.02) % (1.83) % .80 %"     # a bank's rate-sensitivity table
+    assert [round(n.value, 4) for n in numbers_in(row)] == [0.0049, 0.0079, 0.0002, 0.0183, 0.0080]
+    assert numbers_in("See Note 3.5.2, file.49 and version 1.2.") == numbers_in("See Note 3.5.2, file and version 1.2.")
+    claims = {"f1": _claim("Sensitivity.", row, doc=TEN_Q, cid="f1")}
+    assert evaluate('f1[".49"] / 100', {}, {}, claims)[0] == pytest.approx(0.0049)
+    assert evaluate('f1["0.49"] / 100', {}, {}, claims)[0] == pytest.approx(0.0049)
+
+
+def test_net_income_above_revenue_is_flagged_and_leaves_no_valuation():
+    from auto_researcher.workstation.gates import check_plausible
+    from auto_researcher.workstation.normalise import normalise
+    from auto_researcher.workstation.schemas import Normalisation
+    from auto_researcher.workstation.valuation import ready
+    def facts(revenue, income):
+        return [*METRICS, metric("m4", "revenue_ttm", revenue, "usd"), metric("m5", "net_income_ttm", income, "usd"),
+                metric("m6", "market_cap", 31.6e9, "usd")]
+    mtb, fine = facts(1.703e9, 3.033e9), facts(9.5e9, 3.033e9)
+    assert check_plausible(fine) == [] and ready(fine) and not ready(mtb)
+    assert check_plausible([metric("m7", "net_margin", 1.78, "pct")])[0].ref == "m7"     # margin alone shows it
+    assert check_plausible([metric("m7", "net_margin", None, "pct")]) == []
+    # The drafter is told, and a memo with no valuation is not blocked for lacking one.
+    packet, _, llm = run(metrics=mtb, valuation=True, plan={**PLAN, "metrics": [m.name for m in mtb]})
+    assert codes(packet) == ["implausible_input"] and not packet.flags[0].blocking and packet.flags[0].ref == "m4"
+    told = next(c for c in llm.calls if c["role"] == "orchestrator_draft")["inputs"]["input_flags"]
+    assert len(told) == 1 and told[0].startswith("implausible_input (m4)")
+    # A net margin without one-offs (n5) would rest on the same revenue.
+    norm = Normalisation.model_validate({"one_offs": [{
+        "id": "o1", "description": "Charge", "amount": "m5 * 0.1", "effect": "charge", "basis": "after_tax",
+        "period_end": "2026-09-30", "months": 3}]})
+    assert "n5" not in {m.id for m in normalise(norm, mtb, [], {}, {}, AS_OF)[0]}
+    assert "n5" in {m.id for m in normalise(norm, fine, [], {}, {}, AS_OF)[0]}
+
+
+def test_a_blocked_draft_gets_a_second_repair_when_the_first_brings_a_new_fault():
+    still_bad = {"fixes": [{"ref": "p2", "paragraph": para("Leverage", "Net debt is 2.9x EBITDA.", ["f2", "b2"], ["m3"])}]}
+    good = {"fixes": [{"ref": "p2", "paragraph": GOOD[1]}]}
+    packet, state, llm = run(drafts=[BAD_P2], repairs=[still_bad, good], max_redrafts=2)
+    assert codes(packet) == [] and len(state.drafts) == 3
+    assert "2.9x" in str([c for c in llm.calls if c["role"] == "orchestrator_repair"][1]["inputs"]["problems"])

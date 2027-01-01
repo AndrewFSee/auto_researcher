@@ -33,6 +33,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from .calc import CalcError, evaluate
+from .gates import income_above_revenue
 from .schemas import Claim, ContextItem, Document, Flag, Metric, Normalisation
 
 STATUTORY_RATE = 0.21
@@ -149,10 +150,14 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
                        "excluding them lowers it and reported P/E is lower than without them. Positive: they "
                        "lowered it, so reported P/E is higher.",
                        "".join(f" {'+' if v < 0 else '-'} {i}" for i, v in effects).lstrip(" +")))
-    if any(o.basis == "pre_tax" for o in norm.one_offs if o.id in ids):
-        out.append(_metric("n4", "tax rate applied to the pre-tax one-offs", rate, "pct", ni, rate_used,
-                           f"{rate_note[0].upper()}{rate_note[1:]}.", rate_formula))
-    if rev is not None and rev.value:
+    # Always given: drafts cite n4 to say the rate made no difference (COP and DUK, 2026-12-28),
+    # and a memo that cited an id code had not computed was blocked.
+    taxed_any = any(o.basis == "pre_tax" for o in norm.one_offs if o.id in ids)
+    out.append(_metric("n4", "tax rate applied to the pre-tax one-offs" if taxed_any else
+                       "tax rate for pre-tax one-offs (none is listed, so it was not applied)", rate, "pct", ni, rate_used,
+                       f"{rate_note[0].upper()}{rate_note[1:]}."
+                       + ("" if taxed_any else " Every item listed is quoted after tax, so no figure uses it."), rate_formula))
+    if not income_above_revenue(metrics) and rev is not None and rev.value:
         out.append(_metric("n5", f"net margin TTM excluding the listed one-offs ({label})", clean / rev.value, "pct",
                            ni, [ni.id, rev.id, *ids],
                            "TTM net income without the one-offs (n1) over TTM revenue: the net margin a case "

@@ -46,8 +46,9 @@ RUNS = ROOT / "data" / "workstation" / "runs"
 OUT = ROOT / "data" / "workstation" / "review"
 
 
-# The verifier's findings: left off the page with --blind, so the reviewer's marks test it.
-VERIFIER_FLAGS = {"unsupported_statement"}
+# The verifier's findings, and the note that its model's training runs past the as-of date:
+# left off the page with --blind, so the reviewer's marks test it.
+VERIFIER_FLAGS = {"unsupported_statement", "llm_lookahead"}
 
 
 @cache
