@@ -18,6 +18,10 @@ class FilingTool(Protocol):
 
     def search(self, ticker: str, query: str, as_of: date, k: int = 5) -> list[Document]: ...
 
+    def notes(self, ticker: str, query: str, as_of: date, k: int = 2) -> list[Document]:
+        """Passages of the notes to the financial statements, ``k`` from each filing read."""
+        ...
+
     def gaps(self, ticker: str, as_of: date) -> list[str]:
         """What is missing from the filings themselves, one line each, for the memo to disclose."""
         ...

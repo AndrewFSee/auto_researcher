@@ -8,6 +8,11 @@ risk-factor updates; the longer of sentiq's ``locate_sections`` offsets in
 banks cross-reference their MD&A) the rest of the filing is searched too, and ``gaps``
 names a filing that has no MD&A in it at all.
 
+The notes to the financial statements are searched apart (``notes``), by topic and filing
+by filing, so that they add to what a question finds instead of competing with the MD&A
+for its few places. Until 2027-01 they were not read: Microsoft's memo said leases signed
+but not yet begun were "not in the excerpts" while note 12 gave $364.6 billion.
+
 The lake starts in 2018: earlier as-of dates find nothing and are flagged missing.
 """
 
@@ -24,6 +29,7 @@ import pyarrow.dataset as ds
 
 from ...llm.retrieval import BM25, tokenize
 from ..schemas import Document
+from .notes import locate_notes
 from .sections import SHORT, Span, locate
 
 LAKE = Path(__file__).resolve().parents[5] / "sentiq" / "data" / "lake" / "items" / "src=edgar_periodic"   # sibling project
@@ -45,6 +51,10 @@ _SENTENCE = re.compile(r"(?<=[.;:!?])\s+")
 _EXPLAINS = re.compile(r"\b(?:increased?|decreased?|declined|higher|lower|growth)\b[^.]{0,200}\b(?:primarily|due to|driven by|"
                        r"reflect\w*|partially offset|attributable|as a result of|compared (?:to|with))\b", re.I)
 FEW_EXPLAINED = 5
+# Words every set of notes uses. The S&P 500's latest 10-Ks that keep their notes in an
+# exhibit (IBM, WFC, USB, BNY, PGR, CLX) hold none of them outside the located sections.
+_NOTE_WORDS = re.compile(r"unrecognized tax benefits|\bLevel [23]\b|right-of-use|anti-?dilutive|Accounting Standards Update|\bASU\b", re.I)
+_TEXT_SECTIONS = ("1A", "7", "I-2", "II-1A")   # never hold the notes; "1" and "7A" are at times located too long
 
 
 def passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
@@ -113,12 +123,24 @@ def rest(text: str, found: dict[str, Span]) -> str:
     return "\n".join([*out, text[at:]])
 
 
+def note_parts(form: str, text: str, found: dict[str, Span]) -> list[tuple[str, str | None, str]]:
+    """(key, title, text) of each note to the financial statements. Where no numbered notes
+    are found (McDonald's has no numbers) it is the text outside the MD&A and risk factors,
+    and nothing where the filing has no notes in it."""
+    notes = locate_notes(form, text, list(found.values()))
+    if notes:
+        return [(f"n{i}", title, text[a:b]) for i, (title, a, b) in enumerate(notes, 1)]
+    other = rest(text, {k: v for k, v in found.items() if k in _TEXT_SECTIONS})
+    return [("notes", None, other)] if _NOTE_WORDS.search(other) else []
+
+
 class LakeFilings:
-    version = "sentiq-lake-3"
+    version = "sentiq-lake-4"
 
     def __init__(self, lake: Path = LAKE) -> None:
         self.lake = lake
         self._cache: dict[tuple[str, date], tuple[list[Document], BM25]] = {}
+        self._notes: dict[tuple[str, date], list[tuple[list[Document], BM25]]] = {}
 
     def filings(self, ticker: str, as_of: date) -> list[dict]:
         """Rows (meta + body) for the latest 10-K filed by ``as_of`` and the 10-Qs after it."""
@@ -161,7 +183,7 @@ class LakeFilings:
         return docs
 
     def gaps(self, ticker: str, as_of: date) -> list[str]:
-        """The filings read whose text has no MD&A, one line each."""
+        """The filings read whose text has no MD&A or no notes, one line each."""
         out = []
         for f in self.filings(ticker, as_of):
             key = "7" if f["form"] == "10-K" else "I-2"
@@ -169,16 +191,48 @@ class LakeFilings:
                     and len(_EXPLAINS.findall(f["text"])) < FEW_EXPLAINED:
                 out.append(f"the {f['form']} filed {f['filing_date']} does not contain its MD&A (it may be in an exhibit): "
                            "management's explanation of the results is not in the evidence")
+        for f in self._noted(ticker, as_of):
+            if not note_parts(f["form"], f["text"], spans(f["form"], f["text"], f.get("sections") or {})):
+                out.append(f"the {f['form']} filed {f['filing_date']} does not contain the notes to its financial statements "
+                           "(they may be in an exhibit): what they give on debt, leases, commitments, taxes and "
+                           "litigation is not in the evidence")
         return out
+
+    def _noted(self, ticker: str, as_of: date) -> list[dict]:
+        """The filings whose notes are read: the 10-K, and of the 10-Qs the latest, whose
+        notes replace the earlier ones'."""
+        rows = sorted(self.filings(ticker, as_of), key=lambda f: f["filing_date"])
+        return [f for f in rows if f["form"] == "10-K"] + [f for f in rows if f["form"] == "10-Q"][-1:]
+
+    def notes(self, ticker: str, query: str, as_of: date, k: int = 2) -> list[Document]:
+        """The ``k`` passages of each filing's notes that best match, the latest filing first."""
+        key = (ticker, as_of)
+        if key not in self._notes:
+            self._notes[key] = []
+            for f in reversed(self._noted(ticker, as_of)):
+                found = spans(f["form"], f["text"], f.get("sections") or {})
+                docs = [Document(doc_id=f"{f['form']}:{f['accession']}#{part}.{n}", ticker=ticker, form=f["form"],
+                                 filed=date.fromisoformat(f["filing_date"]), section=title, text=p)
+                        for part, title, body in note_parts(f["form"], f["text"], found)
+                        for n, p in enumerate(with_lead(passages(body)), 1)]
+                if docs:
+                    self._notes[key].append((docs, _index(docs)))
+        return [d for docs, index in self._notes[key] for d in _top(docs, index, query, k)]
 
     def search(self, ticker: str, query: str, as_of: date, k: int = 5) -> list[Document]:
         key = (ticker, as_of)
         if key not in self._cache:
             docs = self.documents(ticker, as_of)
-            self._cache[key] = (docs, BM25([tokenize(f"{d.section or ''} {d.text}") for d in docs]))
+            self._cache[key] = (docs, _index(docs))
         docs, index = self._cache[key]
-        if not docs:
-            return []
-        scores = index.scores(tokenize(query))
-        order = sorted(range(len(docs)), key=lambda i: -scores[i])
-        return [docs[i] for i in order[:k] if scores[i] > 0]
+        return _top(docs, index, query, k) if docs else []
+
+
+def _index(docs: list[Document]) -> BM25:
+    return BM25([tokenize(f"{d.section or ''} {d.text}") for d in docs])
+
+
+def _top(docs: list[Document], index: BM25, query: str, k: int) -> list[Document]:
+    scores = index.scores(tokenize(query))
+    order = sorted(range(len(docs)), key=lambda i: -scores[i])
+    return [docs[i] for i in order[:k] if scores[i] > 0]

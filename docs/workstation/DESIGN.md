@@ -75,6 +75,7 @@ Read-only. Each takes `as_of` and returns data plus a snapshot id.
 | Tool | Source | Measured |
 |---|---|---|
 | `filings.list` / `filings.search` | sentiq's EDGAR lake (2018+) and `data/customers/early_10k` (2009-2017); sections via sentiq's locator; `llm/retrieval.py` BM25 + re-ranker | right table found 69%; answers right 77.6% end to end |
+| `filings.notes` | the same filings' notes to the financial statements, by topic | notes found in 98% of 1,041 filings |
 | `filings.ask_number` | FinQA fine-tune (local) | 95.3% within 1% given the right page |
 | `fundamentals.asof` | `data/sec_fundamentals.py` (first-reported XBRL, usable after filing) | causality-tested |
 | `prices.history` | TickerLake OHLCV (survivorship-free) or yfinance; not sentiq's Tradier files, which are a rolling window | - |
@@ -1393,6 +1394,28 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      - Left: a year tagged only as HAS's 2025 is ("Revenues" $5.37B with sales between segments,
        $4.70B without) still reads the larger. `sec_fundamentals` is unchanged: its
        revenue-based factors have the same gaps.
+   - Notes to the financial statements (2027-01-01). Memos read the business, risk factor, MD&A
+     and market-risk sections only, so what filers give in the notes never reached them: a live
+     MSFT memo listed leases not yet commenced among the things "not in the excerpts" while
+     note 12 gives $364.6B, and performance obligations while note 11 gives $683B.
+     - `tools/notes.py` finds the notes by their numbering, whatever the heading style. On the
+       latest 10-K and the latest 10-Q after it of each company in the archive (533 and 508) it
+       finds them in 517 and 502. Without numbered notes the text outside the MD&A and risk
+       factors is searched instead. Six 10-Ks keep the notes in an exhibit (IBM, WFC, USB, BNY,
+       PGR, CLX): a `missing_input` flag says so.
+     - `filings.notes` runs 11 fixed searches (8 for the filing analyst, 3 for the bear), two
+       passages from the 10-K and two from the latest 10-Q each. They add to what a question
+       finds: pooled with the other sections they would compete for its five places.
+     - Where a filing's notes hold the matter, the passages hold it 98-100% of the time for
+       leases, performance obligations and taxes, 97-98% for litigation, 86-97% for debt
+       maturities, covenants, commitments, charges and later events, and about 75-85% for customer
+       concentration. Whether they do is judged by keyword, not by reading.
+     - Cost: about 25 to 35 more passages a memo (13,000 to 18,000 tokens) for the two Sonnet calls.
+     - Two live memos (`pilots/2027-01-01_2_live3_notes.json`, $0): MSFT and COST pass the gates,
+       and 35 of their 36 claims drawn from notes are cited. New in them: OpenAI at 10.8% of MSFT's
+       quarterly revenue, the leases and performance obligations above, COST's class actions and
+       debt due in 2027. MSFT's memo gives one receivable as of June ($27.8B) where the 10-Q has
+       September's ($35.7B). Not marked by a jury.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
@@ -1408,6 +1431,7 @@ src/auto_researcher/workstation/
   tools/base.py     tool protocols, as-of enforcement, snapshot ids
   tools/fixtures.py fixture-backed tools
   tools/sections.py where a filing's sections start and end, from its item headings
+  tools/notes.py    where each note to the financial statements starts and ends
   agents.py         filing, bear-case, data and context analysts
   gates.py          deterministic checks -> flags
   orchestrator.py   the workflow
