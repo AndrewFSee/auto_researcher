@@ -1378,6 +1378,21 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        revenue is flagged, and such a memo has no price-implies figures or cases (MTB's 178% net
        margin would have blocked it). Two live memos (`pilots/2026-10-15_2_lastfix.json`, $0): MTB
        and NEM pass the gates and do all three. Not marked by a jury; no more jury rounds planned.
+   - Revenue (2027-01-01). `market.whole_revenue` replaces the shared `revenue` item in the memos,
+     as the EBITDA fix did for `depreciation`. The shared item falls back to revenue from
+     contracts with customers, which for a lender, landlord or utility is a part, and it can
+     build one TTM from two tags. A memo of 2026-10-15 would read 24 of 640 companies
+     differently: MTB $1.70B to $9.96B, HBAN, CPT, AXP ($43.1B to $75.9B), IBKR, ZION, NTAP
+     ($6.5B to $7.4B, growth -1% to 12%), HAS, NEE, and FITB, RF, TFC, SYF, SLM, DTE and XEL, which
+     had none. Only MTB, HBAN and CPT of the S&P 500 had shown themselves by net income above
+     revenue. Check: net interest income plus noninterest income is within 1% of the tagged net
+     revenue in 99% of 294 periods that have both.
+     - Two live memos (`pilots/2026-10-15_2_revenue.json`, $0): MTB and CPT pass the gates, now
+       have the valuation section, and say what their revenue figure is made of.
+     - SYF's figure is before its payments to retail partners, which carry no standard tag.
+     - Left: a year tagged only as HAS's 2025 is ("Revenues" $5.37B with sales between segments,
+       $4.70B without) still reads the larger. `sec_fundamentals` is unchanged: its
+       revenue-based factors have the same gaps.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
