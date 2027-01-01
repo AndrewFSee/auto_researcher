@@ -32,7 +32,8 @@ that the README cites.
 | `ml_walkforward_backtest.py` | Purged walk-forward of the ML ranker and baselines, with `--leak-ablation` and `--window-sweep`; writes `docs/results/walkforward.*` |
 | `feature_research.py` | Round 1, pre-registered: published factors, sector-neutral targets and a 500-stock universe; writes `docs/results/feature_research.*` |
 | `earnings_feature_research.py` | Round 2: point-in-time earnings features (SEC-filing announcement dates, time-series SUE) plus an event-time drift check; writes `docs/results/earnings_feature_research.*` |
-| `fundamental_factor_research.py` | Round 3, pre-registered in `docs/results/fundamental_factors_protocol.md`: six fundamental factors and an ML growth-forecast valuation gap; writes `docs/results/fundamental_factors.*` |
+| `fundamental_factor_research.py` | Round 3, pre-registered in `docs/results/fundamental_factors_protocol.md`: six fundamental factors and an ML growth-forecast valuation gap; writes `docs/results/fundamental_factors.*` (this overwrites the dated note added there by hand) |
+| `fundamental_factor_rerun.py` | The evidence behind that note: round 3 run unchanged on corrected revenue and depreciation, its verdicts side by side, and how stable the growth forecast's edge is; needs the local data of the published run, writes only to `data/research_cache/fundamental_factor_rerun/` |
 | `pead_event_study.py` | Earnings surprise vs. announcement reaction and post-announcement drift; writes `docs/results/pead_event_study.*` |
 | `earnings_event_strategy.py` | Event-driven long/short earnings-drift strategy (analyst and year-over-year surprises, plus vendor histories once 100+ stocks are cached); writes `docs/results/earnings_event_strategy.*` |
 | `sentiment_audit.py` | Point-in-time audit of the sentiment agent's FinBERT signal with a timing ablation; writes `docs/results/sentiment_audit.*` |
