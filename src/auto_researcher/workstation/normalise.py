@@ -17,7 +17,8 @@ tax, and the period it covers. Code:
 * does the same for the year-ago net margin (``year_ago``), whose window ends a year earlier:
   n6 is that margin without the one-offs quoted for it, pre-tax items taxed at 21%. MSFT's
   downside case returned to a year-ago margin that OpenAI losses had lowered, and blamed
-  the whole fall on AI costs (the user's review, 2027-01-02);
+  the whole fall on AI costs (the user's review, 2027-01-02). n7 is the year-ago P/E on those
+  earnings, to pair with a margin that leaves one-offs out;
 * returns the after-tax items (o1, o2, ...), net income without them (n1), the P/E
   without them (n2), the change in net income from taking them out (n3, n1 less reported
   net income: negative when they raised it) and, when an item was pre-tax, the tax rate
@@ -72,11 +73,19 @@ def _year_ago(norm: Normalisation, by_name: dict[str, Metric], read: Callable[..
     ids = [i for i, _, _ in got]
     revenue = rev.value / (1 + growth.value)
     moved = "".join(f" {'+' if v < 0 else '-'} {i}" for i, _, v in got).strip().removeprefix("+ ")
-    return [*(m for _, m, _ in got), _metric(
+    clean = then.value - sum(v for _, _, v in got) / revenue
+    out = [*(m for _, m, _ in got), _metric(
         "n6", f"net margin a year ago excluding the listed one-offs ({', '.join(ids)})",
-        then.value - sum(v for _, _, v in got) / revenue, "pct", then, [then.id, rev.id, growth.id, *ids],
+        clean, "pct", then, [then.id, rev.id, growth.id, *ids],
         f"The net margin of the TTM a year ago without {', '.join(ids)}, over that window's revenue. It leaves in any "
         "one-off of that window the quotes do not give.", f"{then.id} + ({moved}) / ({rev.id} / (1 + {growth.id}))")]
+    pe = by_name.get("pe_ttm_1y_ago")
+    if pe is not None and pe.value is not None and pe.value > 0 and then.value > 0 and clean > 0:
+        out.append(_metric(
+            "n7", f"P/E a year ago excluding the listed one-offs ({', '.join(ids)})", pe.value * then.value / clean, "x", pe,
+            [pe.id, then.id, "n6"], "The year-ago market cap over that window's earnings without the one-offs: the year-ago "
+            "P/E scaled by the reported year-ago margin over n6.", f"{pe.id} * {then.id} / n6"))
+    return out
 
 
 def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[ContextItem],

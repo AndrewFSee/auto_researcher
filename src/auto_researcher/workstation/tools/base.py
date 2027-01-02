@@ -22,6 +22,10 @@ class FilingTool(Protocol):
         """Passages of the notes to the financial statements, ``k`` from each filing read."""
         ...
 
+    def one_offs(self, ticker: str, as_of: date) -> list[Document]:
+        """MD&A passages that give one-off items, those of last year's 10-Q for the same quarter included."""
+        ...
+
     def gaps(self, ticker: str, as_of: date) -> list[str]:
         """What is missing from the filings themselves, one line each, for the memo to disclose."""
         ...

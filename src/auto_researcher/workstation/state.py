@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from .closing import Closed
+from .oneoffs import Found
 from .schemas import ContextItem, Document, DraftMemo, Evidence, Flag, Metric, Plan, PointResponse, Request, ResearchNotes
 
 WRITERS: dict[str, str] = {
@@ -28,6 +29,7 @@ WRITERS: dict[str, str] = {
     "unprinted": "orchestrator",
     "responses": "orchestrator",
     "closed": "verifier",
+    "one_off_items": "gate",
 }
 DOCUMENT_WRITERS = {"filing", "bear"}
 
@@ -57,6 +59,7 @@ class WorkflowState:
         self.revision: dict[str, str] | None = None
         self.responses: list[PointResponse] = []    # the writer's answer to each of the reviewer's points
         self.closed: Closed | None = None           # what the closing check settled
+        self.one_off_items: list[Found] = []        # one-offs the evidence gives (oneoffs.py)
         self._flags: list[Flag] = []
         self.audit: list[dict[str, Any]] = []
 
@@ -123,7 +126,7 @@ class WorkflowState:
         return {"request": dump(self.request), "versions": self.versions, "plan": dump(self.plan),
                 "documents": dump(self.documents), "research_notes": dump(self.research_notes), "retrieval": self.retrieval,
                 "bear_notes": dump(self.bear_notes), "metrics": dump(self.metrics), "context": dump(self.context),
-                "calculations": dump(self.calculations), "claim_quotes": dump(self.claim_quotes),
+                "calculations": dump(self.calculations), "claim_quotes": dump(self.claim_quotes), "one_off_items": dump(self.one_off_items),
                 "drafts": dump(self.drafts), "unprinted": dump(self.unprinted), "revision": self.revision,
                 "responses": dump(self.responses), "closed": dump(self.closed),
                 "verifications": dump(self.verifications), "flags": dump(list(self._flags)), "audit": self.audit}

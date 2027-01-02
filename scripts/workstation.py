@@ -50,6 +50,8 @@ NO_VERIFY_REPAIR_HELP = ("flag the verifier's faults without repairing them (by 
                          "and the verifier rereads what changed)")
 NO_CLOSING_HELP = ("skip the closing check (one call that tests the gaps, the verifiers' open findings and a revision's "
                    "points against all the evidence)")
+NO_ONE_OFFS_HELP = ("skip the one-off reader (one call before the draft that lists the one-off items in the quotes, each of "
+                    "which the memo must take out of earnings or explain)")
 NO_VALUATION_HELP = "leave out the closing section on what the price implies and the 12-month cases"
 ENV_FILE = ROOT.parent / "sentiq" / ".env"   # sibling project
 DEFAULT_QUESTION = ("Pre-investment memo: business and competitive position, earnings quality, balance sheet and "
@@ -100,7 +102,8 @@ def cmd_memo(args) -> None:
 def _workstation(args, llm, filings, metrics, hub) -> Workstation:
     return Workstation(llm, filings, metrics, hub, paragraphs=args.paragraphs or None, repair=not args.no_repair,
                        verify=not args.no_verify, verify_repair=not args.no_verify_repair,
-                       valuation=not args.no_valuation, closing=not args.no_closing)
+                       valuation=not args.no_valuation, closing=not args.no_closing,
+                       one_offs=not args.no_one_offs)
 
 
 def _client(env_file: Path):
@@ -221,6 +224,7 @@ def main() -> None:
     m.add_argument("--no-verify-repair", action="store_true", help=NO_VERIFY_REPAIR_HELP)
     m.add_argument("--no-valuation", action="store_true", help=NO_VALUATION_HELP)
     m.add_argument("--no-closing", action="store_true", help=NO_CLOSING_HELP)
+    m.add_argument("--no-one-offs", action="store_true", help=NO_ONE_OFFS_HELP)
     m.add_argument("--env-file", type=Path, default=ENV_FILE)
     m.add_argument("--dry-run", action="store_true", help="show what the tools return; no API calls")
     m.set_defaults(fn=cmd_memo)
@@ -249,6 +253,7 @@ def main() -> None:
         p.add_argument("--no-valuation", action="store_true", help=NO_VALUATION_HELP)
         p.add_argument("--env-file", type=Path, default=ENV_FILE)
         p.add_argument("--no-closing", action="store_true", help=NO_CLOSING_HELP)
+        p.add_argument("--no-one-offs", action="store_true", help=NO_ONE_OFFS_HELP)
     sub.add_parser("runs").set_defaults(fn=cmd_runs)
     d = sub.add_parser("decide")
     d.add_argument("run_id")

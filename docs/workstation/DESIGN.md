@@ -59,6 +59,7 @@ state their own measured skill, and memos that can be scored later.
 | Bear-case analyst | Looks for disconfirming evidence on its own (risk factors, auditor and accounting changes, going-concern language, litigation, customer concentration, covenant terms) | Claude Sonnet 5.5 | `bear_notes` |
 | Data analyst | Computes point-in-time fundamentals, valuation, price and risk metrics | No (code) | `metrics` |
 | Context analyst | Reads the market backdrop and per-stock companion outputs (below) with their track records | No (code); LLM only to phrase | `context` |
+| One-off reader | Lists every one-off item the claims' quotes give an amount for; code checks each and the memo must account for it (`oneoffs.py`) | Claude Sonnet 5.5 | `one_off_items` (through the gate) |
 | Evidence gate | Deterministic checks on every claim and on the memo | No | `flags` |
 | Human reviewer | Approves, requests a revision, or rejects; the decision is logged | You | `decision` |
 
@@ -76,6 +77,7 @@ Read-only. Each takes `as_of` and returns data plus a snapshot id.
 |---|---|---|
 | `filings.list` / `filings.search` | sentiq's EDGAR lake (2018+) and `data/customers/early_10k` (2009-2017); sections via sentiq's locator; `llm/retrieval.py` BM25 + re-ranker | right table found 69%; answers right 77.6% end to end |
 | `filings.notes` | the same filings' notes to the financial statements, by topic | notes found in 98% of 1,041 filings |
+| `filings.one_offs` | the MD&A passages with the most sentences naming a one-off item and an amount: the 10-K, the latest 10-Q and the same quarter's 10-Q a year earlier | hold 67 of the 77 MD&A passages saved memos took one-offs from |
 | `filings.ask_number` | FinQA fine-tune (local) | 95.3% within 1% given the right page |
 | `fundamentals.asof` | `data/sec_fundamentals.py` (first-reported XBRL, usable after filing) | causality-tested |
 | `prices.history` | TickerLake OHLCV (survivorship-free) or yfinance; not sentiq's Tradier files, which are a rolling window | - |
@@ -109,7 +111,8 @@ break detection on the stock's returns.
 2. **Gather** (in parallel, each specialist gets only its slice of state): filing
    analyst, bear-case analyst, data analyst, context analyst.
 3. **Gate the claims.** Every quote is matched against the stored filing text;
-   unmatched quotes drop the claim, and the drop is logged.
+   unmatched quotes drop the claim, and the drop is logged. Then a reader lists the one-off
+   items in the surviving quotes, and code dates each against the TTM and year-ago windows.
 4. **Draft.** The orchestrator writes the memo from the surviving claims, metrics and
    context. Each paragraph lists its claim and metric ids.
 5. **Gate the memo.** Each paragraph's claims exist and passed; every number in the
@@ -148,7 +151,8 @@ break detection on the stock's returns.
 | `unsupported_statement` | no | the verifier finds a statement its cited evidence does not support (advisory) |
 | `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it on this claim; the packet and review page show it under the claim only in a paragraph that uses the figure and cites nothing else that holds it) |
 
-| `one_off_rejected`, `valuation_rejected` | yes | a one-off or a 12-month case cannot be computed, or breaks a rule on the cases: one P/E below today's, one net margin at least 3% below today's, no margin without one-offs at the reported P/E, no year-ago margin as reported when n6 gives it without its one-offs |
+| `one_off_rejected`, `valuation_rejected` | yes | a one-off or a 12-month case cannot be computed, or breaks a rule on the cases: one P/E below today's, one net margin at least 3% below today's, no margin without one-offs (n5, n6) at a P/E on earnings with them, no year-ago margin as reported when n6 gives it without its one-offs |
+| `one_off_unaddressed` | yes | a one-off item in the quotes, 1% of TTM net income or more, is neither taken out of earnings nor left in with a reason (the memo prints the reasons) |
 | `one_sided_one_offs` | no | every one-off listed is a charge, or every one a gain |
 | `pipeline_wording` | yes | the prose names the workstation's parts |
 | `later_payout` | yes | the memo gives EV/EBITDA, a quote gives a special dividend paid between the balance sheet and the last close, and no cited calculation puts it in net debt |
@@ -1466,6 +1470,35 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
      "0.11%" rather than points, and a point the closing check left open got no second pass. No
      finding was left for the closing check to clear, so that part is tested only on fixtures.
      Not marked by a jury.
+   * *2027-01-02, the first approvals, and the one-offs memos miss.* You approved both revisions
+     (`approve_for_internal_use`) and sent three points for later memos. All three checked out;
+     none came from a figure being absent from the filings at hand:
+     - **A one-off quoted and not used.** COST's revision took $305M of tariff refunds out of TTM
+       earnings and left in $184M from the year before its last quarter, which its own research
+       note quoted. Nothing compared the writer's list with the evidence. A reader (Sonnet 5.5) now
+       lists every one-off the quotes size, code dates each, and the memo must take it out or
+       say why not (`oneoffs.py`, `one_off_unaddressed`). Items under 1% of TTM net income, and a quarter
+       inside a longer period of the same item, are shown but not demanded: on BMY's saved
+       evidence 26 of 68 are. The first COST memo never retrieved the passage, so the MD&A is
+       now searched for one-offs as such (`filings.one_offs`).
+     - **A figure in a filing nobody opened.** MSFT's memo said its year-ago OpenAI loss could not be
+       fully split out. The 10-Q of October 2025 gives the missing $523M; only the latest 10-K and
+       the 10-Qs after it were read. Last year's 10-Q for the same quarter is now read for one-offs
+       only.
+     - **Unlike multiples.** MSFT's downside took 20% off the reported P/E with a margin free of
+       one-offs, COST's off the P/E free of them. The rule on n5 now covers n6, and n7 is the
+       year-ago P/E without that window's one-offs. On the approved MSFT memo it blocks the case.
+     Live ($0): `2027-01-01_MSFT_bb20abc968` and `2027-01-01_COST_5245497e85`, new memos and not
+     revisions. COST takes out both refunds (earnings without one-offs $9.12B, 51.2x). MSFT's
+     year-ago margin without OpenAI is 37.8% (35.7% reported; the approved memo had 36.8%), and
+     its TTM earnings without it equal the company's own adjusted figure. Neither verifier faults a
+     paragraph. Both downside cases now take 20% off the P/E without one-offs: -21.6% for MSFT and
+     -16.9% for COST. COST's is milder than the approved memo's -23.2%, since a new memo picks its
+     own cases and this one left out tariff and litigation costs: the rules check that a
+     margin is tested, not how hard. MSFT's memo printed amounts in brackets that read as
+     negatives ("the quarter carried ($207M)", a gain); fixed after the run, so that memo still has
+     them. The reader can miss an item (it missed a cash-flow line of CL's), so its list is a floor.
+     Not marked by a jury.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
@@ -1485,6 +1518,7 @@ src/auto_researcher/workstation/
   agents.py         filing, bear-case, data and context analysts
   gates.py          deterministic checks -> flags
   normalise.py      earnings and margins without the one-offs the quotes give
+  oneoffs.py        the one-off items the quotes give, and whether the memo accounts for each
   valuation.py      what the price implies, and the 12-month cases
   verify.py         two verifiers that test each paragraph against the evidence
   closing.py        the closing check: gaps, open findings and a revision's points
