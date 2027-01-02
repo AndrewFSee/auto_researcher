@@ -131,12 +131,20 @@ class OneOff(BaseModel):
     basis: Literal["pre_tax", "after_tax"] = Field(description="whether the quoted amount is before or after tax")
     period_end: date = Field(description="last day of the period the quoted amount covers")
     months: int = Field(description="length of that period in months: 3, 6, 9 or 12")
+    covers: list[str] = Field(default_factory=list, description="ids of the one_off_items (i1, i2) it takes out or is "
+                                                                "worked out from; empty if none are given")
+
+
+class LeftOut(BaseModel):
+    item: str = Field(description="the id of a one_off_item: i1, i2, ...")
+    reason: str = Field(description="why it stays in the earnings, in one sentence the reader can check")
 
 
 class Normalisation(BaseModel):
     one_offs: list[OneOff] = Field(default_factory=list)
     year_ago: list[OneOff] = Field(default_factory=list, description="one-offs inside the window of "
                                    "net_margin_1y_ago, the twelve months to its data date, numbered on from one_offs")
+    left_out: list[LeftOut] = Field(default_factory=list, description="the one_off_items no entry covers")
     tax_rate: str | None = Field(default=None, description="calculator formula for the rate applied to pre-tax "
                                                            "items, from a quote for the same window "
                                                            "(f5[\"23.1%\"]); empty: 21%, the US statutory rate, "
@@ -218,7 +226,7 @@ FlagCode = Literal["quote_not_found", "uncited_claim", "number_mismatch", "after
                    "missing_input", "bear_case_dropped", "skill_not_stated", "possible_injection", "llm_lookahead",
                    "calculation_error", "unsupported_statement", "unquoted_figure", "one_off_rejected",
                    "one_sided_one_offs", "pipeline_wording", "valuation_rejected", "implausible_input",
-                   "later_payout", "revision_point_open"]
+                   "later_payout", "revision_point_open", "one_off_unaddressed"]
 
 BLOCKING: dict[str, bool] = {
     "quote_not_found": False, "uncited_claim": True, "number_mismatch": True, "after_as_of": True,
@@ -227,6 +235,7 @@ BLOCKING: dict[str, bool] = {
     "unsupported_statement": False,   # advisory until the verifier is measured against a reviewer
     "unquoted_figure": False,         # the memo gate already blocks any use of the figure
     "one_off_rejected": True,         # earnings without it would be wrong: the repair fixes or drops it
+    "one_off_unaddressed": True,      # the evidence gives a one-off the memo neither takes out nor explains
     "one_sided_one_offs": False,      # all charges or all gains: the list may still be complete
     "pipeline_wording": True,         # the prose names the workstation's parts: the repair rewrites it
     "implausible_input": False,       # net income above revenue: the drafter is told, and the memo says so

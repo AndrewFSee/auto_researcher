@@ -32,6 +32,11 @@ reported P/E. Market cap over earnings without the one-offs is n2, not pe_ttm: M
 n5 at the reported 25.4x, against 24.9x on those earnings, and its path quietly assumed
 a re-rating (marked over in the Version G review).
 
+The same goes for the year-ago margin without its one-offs (n6): MSFT's downside case took
+20% off the reported P/E and COST's off the one without one-offs, so their falls did not
+compare (22% against 17% on COST's basis; the user's review, 2027-01-02). And a year-ago P/E
+beside any of these margins is n7, when the memo has it.
+
 So is a set of cases none of which tests the margin: in 54 of the 183 saved memos with
 cases, no case took a net margin even 3% below today's (COST's tariff-and-litigation case
 held 2.96% against 2.97%; the user's review, 2027-01-02). And so is a case that returns to
@@ -159,6 +164,9 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
         reject("valuation", f"give two or three cases, not {len(val.cases)}")
     pe_now = by_name.get("pe_ttm")
     then, clean = by_name.get("net_margin_1y_ago"), m_by_id.get("n6")
+    pe_then = by_name.get("pe_ttm_1y_ago")
+    # (the reported P/E, the one on earnings without one-offs, which earnings)
+    pairs = [(pe_now, "n2", ""), (pe_then, "n7", "year-ago ")]
     multiples: list[float] = []
     margins: list[float] = []
     for i, case in enumerate(val.cases[:3]):
@@ -179,11 +187,13 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
             reject(k, f"{label}: the margin is the year-ago one as reported ({then.id}), which carried the one-offs "
                       "listed in year_ago: use n6, that margin without them")
             continue
-        if (pe_now is not None and pe_now.id in xu and "n2" not in xu
-                and {"n1", "n5"} & {u for u in mu if u in m_by_id}):
+        unlike = next(((n, when) for m_, n, when in pairs if m_ is not None and m_.id in xu and n not in xu
+                       and n in m_by_id), None) if {"n1", "n5", "n6"} & {u for u in mu if u in m_by_id} else None
+        if unlike is not None:
+            n, when = unlike
             reject(k, f"{label}: the margin excludes the listed one-offs ({case.net_margin}) but the P/E is the "
-                      f"reported one ({case.pe}), so holding it assumes a re-rating. The P/E on earnings without "
-                      f"the one-offs is n2: use n2, or scale it (n2 * 0.8), with that margin")
+                      f"reported {when}one ({case.pe}), so holding it assumes a re-rating. The {when}P/E on earnings without "
+                      f"the one-offs is {n}: use {n}, or scale it ({n} * 0.8), with that margin")
             continue
         earnings = rev.value * (1 + gv) * mv
         if earnings <= 0:

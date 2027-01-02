@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import gates
 from .closing import PointCheck
+from .oneoffs import left_in
 from .schemas import Claim, ContextItem, Document, DraftMemo, Flag, Metric, Request
 from .state import WorkflowState
 
@@ -66,6 +67,7 @@ class ReviewPacket(BaseModel):
     parent: str | None = None                 # the run this one revises
     points: list[PointCheck] = Field(default_factory=list)   # the reviewer's points, and whether each is settled
     cleared: list[str] = Field(default_factory=list)         # findings cleared by the closing check
+    left_in: list[str] = Field(default_factory=list)         # one-off items the memo leaves in earnings, and why
 
     @property
     def blocking(self) -> list[Flag]:
@@ -136,8 +138,10 @@ _SLOT = re.compile(_LINK.pattern.replace(r"around)\s+$", r"around|change|changed
 # "make up (41.2%) of") read as negatives or asides to the jury, in five paragraphs. After a
 # noun the brackets stay as a gloss: "at the TTM rate (13.9%)". "today's" is left out:
 # "falls to 0.8 times today's (k3x)" (CL) glosses the case's own P/E, and printed bare it
-# said today's P/E was 29.0x. Articles are left out too: "D&A (c6)" is a gloss.
-_NEEDS = re.compile(r"(?i)(?:(?<![&\w])(?:up|down|and|now)|"
+# said today's P/E was 29.0x. "A" is left out too: "D&A (c6)" is a gloss. The verbs and "net
+# debt" are MSFT's: "the quarter carried ($207M)", a gain, and "debt would be $134B and net
+# debt ($69.4B)" read as losses and net cash (2027-01-02).
+_NEEDS = re.compile(r"(?i)(?:(?<![&\w])(?:up|down|and|now|at|the|produced|carried|absorb(?:s|ed|ing)|giving|net debt)|"
                     r"(?:\d[%x]?|points|bps|[cnov]\d+|k\d+[gmxer])\)?,)\s+$")
 # A metric's or a context reading's own id where its value belongs: one drafter of the
 # valuation set (PH, norm15) wrote every figure as its id ("Total debt was m12 and cash
@@ -373,7 +377,8 @@ def build_packet(state: WorkflowState, claims: dict[str, Claim], dropped: dict[s
         dropped_claims=dropped, gaps=gaps, flags=flags, review_required=blocking,
         allowed_actions=[a for a in ALL_ACTIONS if not (blocking and a == "approve_for_internal_use")],
         versions=state.versions, parent=(state.revision or {}).get("parent"),
-        points=state.closed.points if state.closed else [], cleared=state.closed.cleared if state.closed else [])
+        points=state.closed.points if state.closed else [], cleared=state.closed.cleared if state.closed else [],
+        left_in=left_in(memo, state.one_off_items))
 
 
 def to_markdown(packet: ReviewPacket) -> str:
@@ -418,6 +423,8 @@ def to_markdown(packet: ReviewPacket) -> str:
         out += ["## Claims left out", ""] + [f"- {k}: {v}" for k, v in packet.omitted_claims.items()] + [""]
     if packet.dropped_claims:
         out += ["## Claims that failed verification", ""] + [f"- {k}: {v}" for k, v in packet.dropped_claims.items()] + [""]
+    if packet.left_in:
+        out += ["## One-off items not taken out of earnings", ""] + [f"- {x}" for x in packet.left_in] + [""]
     if packet.gaps:
         out += ["## Not answered by the filings", ""] + [f"- {g}" for g in packet.gaps] + [""]
     if packet.cleared:

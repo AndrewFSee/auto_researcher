@@ -23,6 +23,7 @@ MODELS = {
     "orchestrator_repair": "claude-opus-5-5",
     "filing_analyst": "claude-sonnet-5-5",
     "bear_analyst": "claude-sonnet-5-5",
+    "one_off_reader": "claude-sonnet-5-5",
     "orchestrator_revision": "claude-opus-5-5",
     "verifier": "claude-opus-5-6",
     "closing_check": "claude-opus-5-6",

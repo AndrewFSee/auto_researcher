@@ -13,6 +13,12 @@ by filing, so that they add to what a question finds instead of competing with t
 for its few places. Until 2027-01 they were not read: Microsoft's memo said leases signed
 but not yet begun were "not in the excerpts" while note 12 gave $364.6 billion.
 
+One-off items are looked for apart too (``one_offs``): the MD&A passages with the most
+sentences that name such an item and an amount, from the 10-K, the latest 10-Q and the 10-Q
+of the same quarter a year earlier, which nothing else reads. COST's memo left out $184M of
+tariff refunds that its 10-K gives, and MSFT's said that a year-ago loss "cannot be split
+out" while that 10-Q gives it (the user's review, 2027-01-02).
+
 The lake starts in 2018: earlier as-of dates find nothing and are flagged missing.
 """
 
@@ -34,9 +40,12 @@ from .sections import SHORT, Span, locate
 
 LAKE = Path(__file__).resolve().parents[5] / "sentiq" / "data" / "lake" / "items" / "src=edgar_periodic"   # sibling project
 PASSAGE_CHARS = 2500
+ONE_OFF_PASSAGES = 8  # of each filing: these hold 67 of the 77 MD&A passages that saved memos took one-offs from
 LEAD_CHARS = 300      # of the passage before, repeated at the start of the next
 LEAD_BACK = 600       # and up to this many more, back to the start of a sentence
 LOOKBACK_DAYS = 500   # enough to reach the last 10-K from any date
+YEAR_AGO_DAYS = 620   # and the 10-Q a year before the latest one
+SAME_QUARTER = 20     # 52/53-week years: quarter ends this close, a year apart, are the same quarter
 SECTION_TITLES = {
     "10-K": {"1": "Item 1 Business", "1A": "Item 1A Risk Factors", "7": "Item 7 MD&A", "7A": "Item 7A Market Risk"},
     "10-Q": {"I-2": "Part I Item 2 MD&A", "II-1A": "Part II Item 1A Risk Factors"},
@@ -54,6 +63,15 @@ FEW_EXPLAINED = 5
 # Words every set of notes uses. The S&P 500's latest 10-Ks that keep their notes in an
 # exhibit (IBM, WFC, USB, BNY, PGR, CLX) hold none of them outside the located sections.
 _NOTE_WORDS = re.compile(r"unrecognized tax benefits|\bLevel [23]\b|right-of-use|anti-?dilutive|Accounting Standards Update|\bASU\b", re.I)
+# A sentence that names a kind of one-off item and gives an amount in dollars.
+_ONE_OFF = re.compile(
+    r"\b(?:impairments?|restructuring|severance|refunds?|recover(?:y|ies)|settlements?|one-time|non-?recurring|discrete|"
+    r"gains? (?:on|from)|loss(?:es)? (?:on|from)|(?:gains?|losses) recognized|write-?(?:off|down)s?|divestitures?|"
+    r"valuation allowance|remeasure(?:d|ment)?|(?:acquisition|integration|separation|transformation)[- ]related|"
+    r"(?:litigation|legal|special|exit|transaction|restructuring)[a-z ]{0,20}"
+    r"(?:charges?|accruals?|expenses?|costs)|(?:positively|negatively) impacted|non-GAAP)\b", re.I)
+_AMOUNT = re.compile(r"\$ ?\(? ?\d")
+YEAR_AGO_SECTION = "Part I Item 2 MD&A of the 10-Q a year earlier"
 _TEXT_SECTIONS = ("1A", "7", "I-2", "II-1A")   # never hold the notes; "1" and "7A" are at times located too long
 
 
@@ -135,7 +153,7 @@ def note_parts(form: str, text: str, found: dict[str, Span]) -> list[tuple[str, 
 
 
 class LakeFilings:
-    version = "sentiq-lake-4"
+    version = "sentiq-lake-5"
 
     def __init__(self, lake: Path = LAKE) -> None:
         self.lake = lake
@@ -144,8 +162,18 @@ class LakeFilings:
 
     def filings(self, ticker: str, as_of: date) -> list[dict]:
         """Rows (meta + body) for the latest 10-K filed by ``as_of`` and the 10-Qs after it."""
+        rows = self._rows(ticker, as_of, LOOKBACK_DAYS)
+        tenks = [r for r in rows if r["form"] == "10-K"]
+        if not tenks:
+            return []
+        last = max(tenks, key=lambda r: r["filing_date"])
+        return self._bodies([last] + [r for r in rows if r["form"] == "10-Q" and r["filing_date"] > last["filing_date"]],
+                            as_of, LOOKBACK_DAYS)
+
+    def _rows(self, ticker: str, as_of: date, days: int) -> list[dict]:
+        """The company's 10-Ks and 10-Qs filed in the ``days`` to ``as_of``, without their text."""
         d = ds.dataset(self.lake, format="parquet", partitioning="hive")
-        start = (as_of - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m")
+        start = (as_of - timedelta(days=days)).strftime("%Y-%m")
         flt = (ds.field("ym") >= start) & (ds.field("ym") <= as_of.strftime("%Y-%m"))
         heads = d.to_table(filter=flt, columns=["item_id", "tickers", "meta"])
         keep = [i for i, t in enumerate(heads["tickers"].to_pylist()) if t and ticker in t]
@@ -154,33 +182,59 @@ class LakeFilings:
             m = json.loads(heads["meta"][i].as_py())
             if m.get("form") in ("10-K", "10-Q") and m["filing_date"] <= as_of.isoformat():
                 rows.append({"item_id": heads["item_id"][i].as_py(), **m})
-        tenks = [r for r in rows if r["form"] == "10-K"]
-        if not tenks:
-            return []
-        last = max(tenks, key=lambda r: r["filing_date"])
-        chosen = [last] + [r for r in rows if r["form"] == "10-Q" and r["filing_date"] > last["filing_date"]]
+        return rows
+
+    def _bodies(self, chosen: list[dict], as_of: date, days: int) -> list[dict]:
+        d = ds.dataset(self.lake, format="parquet", partitioning="hive")
+        start = (as_of - timedelta(days=days)).strftime("%Y-%m")
+        flt = (ds.field("ym") >= start) & (ds.field("ym") <= as_of.strftime("%Y-%m"))
         ids = pa.array([r["item_id"] for r in chosen])
         bodies = d.to_table(filter=flt & pc.is_in(ds.field("item_id"), value_set=ids), columns=["item_id", "body_text"])
         text = dict(zip(bodies["item_id"].to_pylist(), bodies["body_text"].to_pylist()))
         return [{**r, "text": text.get(r["item_id"], "")} for r in chosen]
 
     def documents(self, ticker: str, as_of: date) -> list[Document]:
+        return [d for f in self.filings(ticker, as_of) for d in self._passages(ticker, f)]
+
+    def _passages(self, ticker: str, f: dict) -> list[Document]:
+        """One filing's passages."""
         docs = []
-        for f in self.filings(ticker, as_of):
-            filed = date.fromisoformat(f["filing_date"])
-            found = spans(f["form"], f["text"], f.get("sections") or {})
-            titles = SECTION_TITLES.get(f["form"], {})
-            parts: list[tuple[str, str | None, str]] = [
-                (k, titles.get(k, k), f["text"][a:b]) for k, (a, b) in sorted(found.items())]
-            if not parts:
-                parts = [("full", None, f["text"])]
-            elif unlocated(f["form"], found):
-                parts.append(("rest", None, rest(f["text"], found)))
-            for key, title, body in parts:
-                for n, p in enumerate(with_lead(passages(body)), 1):
-                    docs.append(Document(doc_id=f"{f['form']}:{f['accession']}#{key}.{n}", ticker=ticker,
-                                         form=f["form"], filed=filed, section=title, text=p))
+        filed = date.fromisoformat(f["filing_date"])
+        found = spans(f["form"], f["text"], f.get("sections") or {})
+        titles = SECTION_TITLES.get(f["form"], {})
+        parts: list[tuple[str, str | None, str]] = [
+            (k, titles.get(k, k), f["text"][a:b]) for k, (a, b) in sorted(found.items())]
+        if not parts:
+            parts = [("full", None, f["text"])]
+        elif unlocated(f["form"], found):
+            parts.append(("rest", None, rest(f["text"], found)))
+        for key, title, body in parts:
+            for n, p in enumerate(with_lead(passages(body)), 1):
+                docs.append(Document(doc_id=f"{f['form']}:{f['accession']}#{key}.{n}", ticker=ticker,
+                                     form=f["form"], filed=filed, section=title, text=p))
         return docs
+
+    def one_offs(self, ticker: str, as_of: date, k: int = ONE_OFF_PASSAGES) -> list[Document]:
+        """The ``k`` MD&A passages of each filing with the most sentences that name a one-off
+        item and an amount: the 10-K, the latest 10-Q, and the same quarter's 10-Q a year
+        earlier, whose section says so."""
+        now = self._noted(ticker, as_of)
+        out = [d for f in now for d in _one_off_passages(self._passages(ticker, f), k)]
+        if (old := self._year_ago(ticker, as_of, now)) is not None:
+            out += [d.model_copy(update={"section": YEAR_AGO_SECTION})
+                    for d in _one_off_passages(self._passages(ticker, old), k)]
+        return out
+
+    def _year_ago(self, ticker: str, as_of: date, now: list[dict]) -> dict | None:
+        """The 10-Q whose quarter ended a year before the latest 10-Q's, with its text. None when
+        the latest filing is the 10-K: its prior-year columns cover that window."""
+        latest = next((f for f in now if f["form"] == "10-Q"), None)
+        if latest is None or (end := _period(latest)) is None:
+            return None
+        rows = [r for r in self._rows(ticker, as_of, YEAR_AGO_DAYS) if r["form"] == "10-Q"
+                and (p := _period(r)) is not None and abs((end - p).days - 365) <= SAME_QUARTER]
+        got = self._bodies(rows[-1:], as_of, YEAR_AGO_DAYS) if rows else []
+        return got[0] if got else None
 
     def gaps(self, ticker: str, as_of: date) -> list[str]:
         """The filings read whose text has no MD&A or no notes, one line each."""
@@ -226,6 +280,23 @@ class LakeFilings:
             self._cache[key] = (docs, _index(docs))
         docs, index = self._cache[key]
         return _top(docs, index, query, k) if docs else []
+
+
+def _period(row: dict) -> date | None:
+    """The last day of the period a filing reports."""
+    try:
+        return date.fromisoformat(str(row.get("period") or ""))
+    except ValueError:
+        return None
+
+
+def _one_off_passages(docs: list[Document], k: int) -> list[Document]:
+    """The MD&A passages (or, where it is not located, the rest of the filing's) with the most
+    sentences that name a one-off item and give an amount."""
+    parts = {d.doc_id: d.doc_id.split("#", 1)[1].rsplit(".", 1)[0] for d in docs}
+    docs = [d for d in docs if parts[d.doc_id] in ("7", "I-2", "rest", "full")]
+    count = {d.doc_id: sum(1 for s in _SENTENCE.split(d.text) if _ONE_OFF.search(s) and _AMOUNT.search(s)) for d in docs}
+    return sorted((d for d in docs if count[d.doc_id]), key=lambda d: -count[d.doc_id])[:k]
 
 
 def _index(docs: list[Document]) -> BM25:

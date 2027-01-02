@@ -16,6 +16,7 @@ from .calc import run_calculations
 from .agents import BEAR_TASK, FILING_TASK, BearCaseAnalyst, ContextAnalyst, DataAnalyst, FilingAnalyst, FollowUp, fill_missing
 from .llm import LLM
 from .normalise import normalise
+from .oneoffs import ONE_OFF_RULE, ONE_OFF_TASK, ItemList, accept, check_accounted, for_writer, windows
 from .valuation import METRICS as VALUATION_METRICS
 from .valuation import check_stated, ready, value
 from .closing import CLOSING_TASK, ClosingCheck, closing_inputs, open_points, settle
@@ -110,7 +111,7 @@ DRAFT_TASK = (
     "margin carries its own one-offs: where the memo uses net_margin_1y_ago and the quotes give one-off items inside "
     "its window (the twelve months to that metric's data date), list them in normalisation.year_ago in the same way, "
     "numbered on from one_offs. Code returns the year-ago net margin without them (n6), pre-tax items taxed at 21%. "
-    "State n6 beside the reported margin, and if the quotes give such items for only part of that window, say which "
+    "State n6 beside the reported margin (and n7, the year-ago P/E on those earnings, beside the reported year-ago P/E), and if the quotes give such items for only part of that window, say which "
     "part is missing and which way that leaves n6. Leave normalisation "
     "empty when there is no net_income_ttm or no such item. "
     "When one amount you give already counts another (a contractual-obligations total whose lease line includes "
@@ -143,7 +144,8 @@ VALUATION_TASK = (
     "margin: for an expected extra cost of $100 to $120 million before tax, n5 - (f7[\"100\"] + f7[\"120\"]) / 2 * 1e6 * "
     "(1 - 0.21) / revenue_ttm's id, say, and state the change and its effect on the margin. Otherwise scale the margin "
     "by an assumption (n5 * 0.9, say). When n6 exists, a case that returns to the year-ago margin takes n6, not "
-    "net_margin_1y_ago. A multiple belongs to the earnings it was set on: if the year-ago "
+    "net_margin_1y_ago. Pair like with like: a margin without the listed one-offs (n5, n6 or either scaled) goes with a P/E "
+    "on earnings without them, n2 for today's and n7 for the year-ago one, scaled or not, never with the reported P/E. A multiple belongs to the earnings it was set on: if the year-ago "
     "P/E was set on earnings that carried one-offs the evidence names, say so beside v4, and do not pair it "
     "with today's margins in a case without saying so. Code returns each case's assumptions (k1g growth, k1m margin, "
     "k1x P/E), its net income, TTM revenue grown at its rate times its margin (k1e), and the change in market "
@@ -170,7 +172,7 @@ INPUT_FLAGS = ("missing_input", "stale_input", "implausible_input", "llm_lookahe
 
 def prompt_version(draft_task: str = DRAFT_TASK) -> str:
     return hashlib.sha256("\n".join([PLAN_TASK, draft_task, REPAIR_TASK, VERIFY_REPAIR_TASK, FILING_TASK, BEAR_TASK, VERIFY_TASK, CITED_TASK, CLOSING_TASK,
-                                     REVISE_TASK, FOLLOW_UP_TASK, POINTS_TASK]).encode()).hexdigest()[:8]
+                                     REVISE_TASK, FOLLOW_UP_TASK, POINTS_TASK, ONE_OFF_TASK]).encode()).hexdigest()[:8]
 
 
 def _input_flags(flags: tuple[Flag, ...], metric_names: dict[str, str]) -> list[str]:
@@ -207,7 +209,8 @@ def _claim_inputs(claims: dict[str, Claim], documents: dict[str, Document]) -> l
 class Workstation:
     def __init__(self, llm: LLM, filings: FilingTool, metrics: MetricTool, context: ContextTool,
                  max_redrafts: int = 2, paragraphs: int | None = None, repair: bool = True,
-                 verify: bool = False, verify_repair: bool = False, valuation: bool = False, closing: bool = False) -> None:
+                 verify: bool = False, verify_repair: bool = False, valuation: bool = False, closing: bool = False,
+                 one_offs: bool = False) -> None:
         # A failed draft is repaired (only the paragraphs its checks name) or, with
         # repair=False, redrafted whole; max_redrafts bounds either. Two, because a repair can
         # fix one fault with another (DOC and USB, 2026-12-29), and a blocked memo is never verified.
@@ -223,8 +226,12 @@ class Workstation:
         # closing: one last call checks the gaps, the verifier's remaining findings and a
         # revision's points against all the evidence (closing.py). Off here, on in the script.
         self.closing = closing
+        # one_offs: a reader lists the one-off items the quotes give before the draft, and the memo
+        # must take out or explain each one (oneoffs.py). Off here, on in the script.
+        self.one_offs = one_offs
         # A length target for the memo (the draft is most of a memo's cost); None: no target.
-        self.draft_task = DRAFT_TASK + (VALUATION_TASK if valuation else "") + (
+        self.rules = DRAFT_TASK + (ONE_OFF_RULE if one_offs else "")
+        self.draft_task = self.rules + (VALUATION_TASK if valuation else "") + (
             f" Keep the memo to about {paragraphs} paragraphs in all, including the limitations paragraphs: cover "
             "what matters most and drop the rest." if paragraphs else "")
         self.filings, self.metrics_tool, self.context_tool = filings, metrics, context
@@ -301,6 +308,9 @@ class Workstation:
                     "gaps": [*notes.gaps, *bear.gaps],
                     "input_flags": _input_flags(state.flags, {m.id: m.name for m in state.metrics})}
 
+        if self.one_offs and windows(state.metrics):
+            evidence["one_off_items"] = self._one_off_items(state, claims)
+
         again = ""     # what every later repair of a revision is told
         if parent is not None:
             evidence["reviewer_notes"] = parent.notes
@@ -319,6 +329,7 @@ class Workstation:
             flags += n_flags + v_flags
             if not v_flags:
                 flags += check_stated(memo, valued, self.valuation, ready(state.metrics), stage)
+            flags += check_accounted(memo, state.one_off_items, stage)
             flags += gates.check_later_payouts(memo, claims, [*state.metrics, *calcs], stage)
             return flags + gates.check_memo(memo, request, claims, dropped, [*state.metrics, *calcs], state.context,
                                             stage=stage, documents=state.documents)
@@ -331,7 +342,7 @@ class Workstation:
                     "omitted_claims": [o.model_dump(mode="json") for o in memo.omitted_claims]}
 
         def repair(memo: DraftMemo, problems: list[str], allowed: set[str] | None, draft: int,
-                   task: str = REPAIR_TASK + DRAFT_TASK) -> DraftMemo:
+                   task: str = REPAIR_TASK + self.rules) -> DraftMemo:
             fix = self.llm.complete_json(
                 role="orchestrator_repair", task=task + again, schema=MemoRepair,
                 inputs={**evidence, **memo_inputs(memo), "problems": problems})
@@ -418,6 +429,19 @@ class Workstation:
         state.log("orchestrator", "packet_built", drafts=len(state.drafts))
         return build_packet(state, claims, dropped), state
 
+    def _one_off_items(self, state: WorkflowState, claims: dict[str, Claim]) -> list[dict[str, Any]]:
+        """The one-off items the quotes give, as the reader lists them and code accepts them."""
+        got = self.llm.complete_json(
+            role="one_off_reader", task=ONE_OFF_TASK, schema=ItemList,
+            inputs={"request": state.request.model_dump(mode="json"),
+                    "windows": {w: {"from": a.isoformat(), "to": b.isoformat()} for w, (a, b) in windows(state.metrics).items()},
+                    "claims": [{"id": c["id"], "quotes": [{k: v for k, v in e.items() if k != "doc_id"} for e in c["evidence"]]}
+                               for c in _claim_inputs(claims, state.documents)]})
+        items, dropped = accept(got, claims, state.metrics)
+        state.write("gate", "one_off_items", items)
+        state.log("gate", "one_off_items_checked", kept=[o.shown() for o in items], dropped=dropped)
+        return for_writer(items)
+
     def _close(self, state: WorkflowState, memo: DraftMemo, memo_flags: list[Flag], claims: dict[str, Claim],
                gaps: list[str]) -> list[Flag]:
         """The closing check on a finished memo. Returns its flags, less the findings cleared."""
@@ -476,7 +500,7 @@ class Workstation:
             return memo, memo_flags + to_flags(first)
         problems = [f"{f.code} ({f.ref}): {f.message}" for f in to_flags(first)]
         fixed = repair(memo, problems, verifier_scope(memo, set(faulted)), len(state.drafts) + 1,
-                       VERIFY_REPAIR_TASK + DRAFT_TASK + (VALUATION_TASK if self.valuation else ""))
+                       VERIFY_REPAIR_TASK + self.rules + (VALUATION_TASK if self.valuation else ""))
         fixed_flags = check(fixed, "memo_verified")
         if any(f.blocking for f in fixed_flags):
             state.log("gate", "verifier_repair_failed", flags=[f.model_dump(mode="json") for f in fixed_flags if f.blocking])

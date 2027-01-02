@@ -873,7 +873,8 @@ PIPELINE_WORDS = re.compile(
     r"|\bthe (?:bear |bull )?claim(?: summary)? (?:reads|says|states|places|attributes|puts|gives|cites)\b"
     r"|\bclaim summary\b|\bthe (?:bear|bull) claim\b"
     r"|\bcode (?:tax|comput|print|tak|appl|add|remov|check|calculat|derive)\w*"
-    r"|\bcontext items?\b|\bthe (?:drafter|verifier)\b|\bworkstation\b", re.I)
+    r"|\bcontext items?\b|\bthe (?:drafter|verifier)\b|\bworkstation\b"
+    r"|(?-i:\bi\d{1,2}\b)", re.I)      # a one-off item's id (oneoffs.py)
 
 
 def check_memo(memo: DraftMemo, request: Request, claims: dict[str, Claim], dropped: dict[str, str],

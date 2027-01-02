@@ -16,9 +16,13 @@ FILING_TASK = (
     "Answer the plan's questions from the documents only. Return claims; each claim needs at least "
     "one verbatim quote from a document, with its doc_id. Do not use outside knowledge. List questions "
     "the documents do not answer as gaps. When a 10-K gives a one-off item (impairment, restructuring or "
-    "other special charge, litigation charge, gain or loss on a sale, tax item) for the fiscal year and a "
+    "other special charge, litigation charge, gain or loss on a sale or an investment, refund or recovery, tax item) for "
+    "the fiscal year and a "
     "10-Q shows the same line for a quarter or the year to date, quote both, the 10-Q's row with its "
-    "prior-year column, so that the item can be dated within the year. Some documents are notes to the financial "
+    "prior-year column, so that the item can be dated within the year. Return a claim for every such item the documents give an amount for, gains "
+    "and charges alike. A document whose section says it is from the 10-Q a year earlier is there only for these items: quote "
+    "from it the one-off items of its quarter and of the prior-year quarter beside it, with their periods, and nothing else. "
+    "Some documents are notes to the financial "
     "statements (\"Note 12 LEASES\"). Besides the plan's questions, return a claim for each amount in them that "
     "bears on what the company owes or is owed: leases signed but not yet commenced, debt due by year, purchase "
     "commitments, remaining performance obligations, and charges or events after the period. Quote the amount with "
@@ -98,7 +102,11 @@ class FilingAnalyst:
         found = _retrieve(state, self.role, self.filings,
                           {s.id: " ".join([s.title, *s.questions]) for s in plan.sections})
         noted = _retrieve(state, self.role, self.filings, {q: q for q in FILING_NOTES}, notes=True)
-        ids = list(dict.fromkeys(i for v in [*found.values(), *noted.values()] for i in v))
+        special, late = guard(self.filings.one_offs(state.request.ticker, state.request.as_of), state.request.as_of)
+        state.log(self.role, "tool_call", tool="filings.one_offs", version=self.filings.version,
+                  returned=[d.doc_id for d in special], dropped_after_as_of=[d.doc_id for d in late])
+        state.add_documents(self.role, special)
+        ids = list(dict.fromkeys([*(i for v in [*found.values(), *noted.values()] for i in v), *(d.doc_id for d in special)]))
         notes = self.llm.complete_json(
             role="filing_analyst", task=FILING_TASK, schema=ResearchNotes,
             inputs={"request": state.request.model_dump(mode="json"), "plan": plan.model_dump(mode="json"),
