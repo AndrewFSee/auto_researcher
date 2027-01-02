@@ -23,7 +23,9 @@ MODELS = {
     "orchestrator_repair": "claude-opus-5-5",
     "filing_analyst": "claude-sonnet-5-5",
     "bear_analyst": "claude-sonnet-5-5",
+    "orchestrator_revision": "claude-opus-5-5",
     "verifier": "claude-opus-5-6",
+    "closing_check": "claude-opus-5-6",
     "second_verifier": "claude-sonnet-5-5",
 }
 # USD per million tokens (platform.claude.com pricing, read 2026-11-21; Opus 5.6 2026-12-28).
@@ -113,7 +115,9 @@ def call_cost(model: str, usage: dict[str, int]) -> float | None:
 # thinking and was cut off. Only the draft, its repair and the verifier, which writes out
 # every statement it tests, get more. Opus 5.5's synchronous limit is 128k.
 DRAFT_MAX_TOKENS = 64000
-LONG_ROLES = ("orchestrator_draft", "orchestrator_repair", "verifier")
+LONG_ROLES = ("orchestrator_draft", "orchestrator_repair", "orchestrator_revision", "verifier", "closing_check")
+# The roles that judge a finished memo: their cutoff must not change what the drafter is told.
+JUDGES = ("verifier", "closing_check")
 
 
 class ClaudeLLM:
@@ -127,7 +131,7 @@ class ClaudeLLM:
         # The verifier's is kept apart: it judges the memo against the evidence given, and its
         # cutoff must not change what the drafter is told.
         self.verifier_cutoff = TRAINING_CUTOFF.get(self.models["verifier"])
-        cutoffs = [TRAINING_CUTOFF.get(m) for r, m in self.models.items() if r != "verifier"]
+        cutoffs = [TRAINING_CUTOFF.get(m) for r, m in self.models.items() if r not in JUDGES]
         self.training_cutoff = None if None in cutoffs else max(c for c in cutoffs if c)
         self.calls: list[dict[str, Any]] = []
 

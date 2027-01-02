@@ -118,8 +118,16 @@ break detection on the stock's returns.
    omitted with a reason); claims leaning on a tool state its track record.
 6. **Packet.** Memo, claims with evidence, metrics, context, flags, audit log, version
    vector, and the allowed actions. Blocking flags disable "approve".
-7. **Review.** You approve, request a revision (with notes, which become a rerun) or
-   reject. The decision is stored with the run.
+7. **Close.** One last call reads the finished memo's open items against all its evidence:
+   the gaps the filing analysts listed, what the verifiers still fault and, in a revision,
+   your points. Code decides what goes: a finding only on a quote found word for word in the
+   evidence it names, a gap only when known evidence answers it (`closing.py`).
+8. **Review.** You approve, request a revision, escalate or reject. The decision is stored
+   with the run. After `request_revision` with notes, `scripts/workstation.py revise <run_id>`
+   makes the revision: a new run on the parent's stored evidence and memo, in which the
+   filings are searched again only for your points, the writer may change any paragraph, and
+   every check runs again. Points the closing check finds open get one more pass. It names its parent and lists each point as done, partly done, not
+   done or disputed (`revise.py`). The parent run stays as it was.
 
 ## Flags
 
@@ -139,6 +147,12 @@ break detection on the stock's returns.
 | `calculation_error` | yes | a declared calculation does not evaluate (unknown id, a quoted number not in the claim, a form not allowed) |
 | `unsupported_statement` | no | the verifier finds a statement its cited evidence does not support (advisory) |
 | `unquoted_figure` | no | a claim states a figure that none of its quotes holds and no passage of its filings holds among the claim's words (the memo cannot use it on this claim; the packet and review page show it under the claim only in a paragraph that uses the figure and cites nothing else that holds it) |
+
+| `one_off_rejected`, `valuation_rejected` | yes | a one-off or a 12-month case cannot be computed, or breaks a rule on the cases: one P/E below today's, one net margin at least 3% below today's, no margin without one-offs at the reported P/E, no year-ago margin as reported when n6 gives it without its one-offs |
+| `one_sided_one_offs` | no | every one-off listed is a charge, or every one a gain |
+| `pipeline_wording` | yes | the prose names the workstation's parts |
+| `later_payout` | yes | the memo gives EV/EBITDA, a quote gives a special dividend paid between the balance sheet and the last close, and no cited calculation puts it in net debt |
+| `revision_point_open` | no | a revised memo does not settle one of its reviewer's points |
 
 ## Storage
 
@@ -1416,6 +1430,42 @@ reviewed. Runs are written once; a revision is a new run that names its parent.
        quarterly revenue, the leases and performance obligations above, COST's class actions and
        debt due in 2027. MSFT's memo gives one receivable as of June ($27.8B) where the 10-Q has
        September's ($35.7B). Not marked by a jury.
+   * *2027-01-02, the first review decisions, and revisions.* You sent both memos back
+     (`request_revision`), and nothing read the notes: the revision this document describes had
+     not been built. Every point checked out against the filings. What each led to, beyond the
+     two memos:
+     - **Cases that do not test the margin.** COST's tariff-and-litigation case took 2.96%, against
+       2.97% today. In 54 of the 183 saved memos with cases, none took a margin even 3% below
+       today's. One now must, and a change management sizes (COST's interest income) goes into it.
+     - **A year-ago margin with one-offs in it.** MSFT's downside returned to 35.7%, which OpenAI
+       losses had lowered, and blamed AI costs for all of the fall. The writer now lists the
+       one-offs of that window too (`normalisation.year_ago`), code returns the margin without
+       them (n6), and a case must use it.
+     - **EV/EBITDA across a special dividend.** COST's 30.2x set a December price against November
+       cash; with the $13.3B paid in between it is 31.1x. `later_payout` blocks until a
+       calculation says so.
+     - **Flags that were wrong.** (a) Quotes under 20 characters failed as "not found": all 93 in
+       the 398 saved runs are word for word in the filing. They now take the filing's next words;
+       80 of the 81 claims lost to them are kept. (b) The verifier's pool held one copy of a
+       sentence two filings share, so it twice reported that the 10-K did not say what it says (18
+       claims in the saved runs quote such a sentence). (c) The second verifier reads a paragraph
+       against its own citations, so a true statement with the wrong source is faulted. The
+       closing check looks for the source in all the evidence and adds it.
+     - **Gaps the memo fills.** Each filing analyst lists gaps from its own passages, before the
+       memo exists; COST's list missed the membership fees the other analyst had quoted. The
+       closing check drops or narrows them.
+     - **Amounts that overlap** (MSFT's $443.5B of lease commitments holds the $329.1B not yet
+       commenced): a writing rule only; nothing in code checks it.
+     Live ($0, about 6 to 9 minutes each): `2027-01-01_MSFT_e2ff3d5bd0` and
+     `2027-01-01_COST_e4c714c394` settle every point by the closing check's reading and mine, and
+     neither verifier faults a paragraph. Run on the two parents without a model, the new rules
+     find COST's untested margins and its EV/EBITDA; MSFT's points needed the notes. MSFT's
+     downside moves from -24.4% to -22.2%, COST's from -20.4% to -23.2%. Two earlier COST
+     revisions showed three faults, now fixed: a case could not state the size of its assumption
+     (the number check knew no source for "10%"), a share of revenue taken off a margin printed as
+     "0.11%" rather than points, and a point the closing check left open got no second pass. No
+     finding was left for the closing check to clear, so that part is tested only on fixtures.
+     Not marked by a jury.
 4. **Extensions:** point-in-time scoring; peer comparison (several tickers); an MCP
    server exposing the tools so Claude Code and the desktop app can use them;
    study memos (option B: hypothesis, pre-registration, test) on the same skeleton.
@@ -1434,8 +1484,14 @@ src/auto_researcher/workstation/
   tools/notes.py    where each note to the financial statements starts and ends
   agents.py         filing, bear-case, data and context analysts
   gates.py          deterministic checks -> flags
+  normalise.py      earnings and margins without the one-offs the quotes give
+  valuation.py      what the price implies, and the 12-month cases
+  verify.py         two verifiers that test each paragraph against the evidence
+  closing.py        the closing check: gaps, open findings and a revision's points
+  repair.py         fixes the paragraphs a check names
+  revise.py         a reviewed run as the start of its revision
   orchestrator.py   the workflow
   packet.py         review packet and allowed actions
   runs.py           run storage
-tests/test_workstation.py   the fixture suite
+tests/test_workstation.py   the fixture suite (and test_workstation_*.py by part)
 ```

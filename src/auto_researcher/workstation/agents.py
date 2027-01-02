@@ -3,11 +3,12 @@ writes one slot. The data and context analysts are plain code."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import date
 
 from .llm import LLM
-from .schemas import Document, ResearchNotes
+from .schemas import Document, Metric, Request, ResearchNotes
 from .state import WorkflowState
 from .tools.base import ContextTool, FilingTool, MetricTool, guard
 
@@ -104,6 +105,40 @@ class FilingAnalyst:
                     "documents": _doc_inputs([state.documents[i] for i in ids])})
         state.write(self.role, "retrieval", found)
         state.write(self.role, "research_notes", _renumber(notes, "f", "filing"))
+
+
+class FollowUp:
+    """For a revision: search the filings for each of the reviewer's points, and add what they hold to the claims."""
+    role = "filing"
+
+    def __init__(self, llm: LLM, filings: FilingTool, notes: str, task: str) -> None:
+        self.llm, self.filings, self.notes, self.task = llm, filings, notes, task
+
+    def run(self, state: WorkflowState) -> None:
+        points = {p: p for p in re.split(r"\n\s*\n", self.notes) if p.strip()}
+        found = _retrieve(state, self.role, self.filings, points)
+        noted = _retrieve(state, self.role, self.filings, points, notes=True)
+        ids = list(dict.fromkeys(i for v in [*found.values(), *noted.values()] for i in v))
+        if not ids:
+            return
+        before, bear = state.need_notes("research_notes"), state.need_notes("bear_notes")
+        got = self.llm.complete_json(
+            role="filing_analyst", task=self.task, schema=ResearchNotes,
+            inputs={"request": state.request.model_dump(mode="json"), "reviewer_notes": self.notes,
+                    "known_claims": [c.model_dump(mode="json") for c in [*before.claims, *bear.claims]],
+                    "documents": _doc_inputs([state.documents[i] for i in ids])})
+        state.write(self.role, "research_notes", ResearchNotes(
+            claims=_renumber(before.model_copy(update={"claims": [*before.claims, *got.claims]}), "f", "filing").claims,
+            gaps=[*before.gaps, *got.gaps]))
+
+
+def fill_missing(have: list[Metric], tool: MetricTool, required: tuple[str, ...], req: Request) -> list[Metric]:
+    """A parent run's metrics as stored, with those now required and not among them, numbered on."""
+    names = {m.name for m in have}
+    missing = [n for n in required if n not in names]
+    got = [m for m in tool.metrics(req.ticker, missing, req.as_of) if m.name not in names] if missing else []
+    last = max((int(m.id[1:]) for m in have if m.id[1:].isdigit()), default=0)
+    return [*have, *(m.model_copy(update={"id": f"m{last + i}"}) for i, m in enumerate(got, 1))]
 
 
 class BearCaseAnalyst:

@@ -135,6 +135,8 @@ class OneOff(BaseModel):
 
 class Normalisation(BaseModel):
     one_offs: list[OneOff] = Field(default_factory=list)
+    year_ago: list[OneOff] = Field(default_factory=list, description="one-offs inside the window of "
+                                   "net_margin_1y_ago, the twelve months to its data date, numbered on from one_offs")
     tax_rate: str | None = Field(default=None, description="calculator formula for the rate applied to pre-tax "
                                                            "items, from a quote for the same window "
                                                            "(f5[\"23.1%\"]); empty: 21%, the US statutory rate, "
@@ -185,6 +187,12 @@ class ParagraphFix(BaseModel):
     paragraph: Paragraph
 
 
+class PointResponse(BaseModel):
+    point: str = Field(description="the reviewer's point, in a few words")
+    outcome: Literal["changed", "not_changed"]
+    response: str = Field(description="what was changed and in which section, or why the evidence does not allow it")
+
+
 class MemoRepair(BaseModel):
     """Changes to a draft that failed its checks: only the paragraphs named in the
     problems are replaced or dropped; the rest of the memo stays as it was."""
@@ -201,10 +209,16 @@ class MemoRepair(BaseModel):
                                                                   "names it")
 
 
+class MemoRevision(MemoRepair):
+    """A memo revised to its reviewer's notes: the changed paragraphs, and an answer to each point."""
+    responses: list[PointResponse] = Field(default_factory=list, description="one per point the reviewer made")
+
+
 FlagCode = Literal["quote_not_found", "uncited_claim", "number_mismatch", "after_as_of", "stale_input",
                    "missing_input", "bear_case_dropped", "skill_not_stated", "possible_injection", "llm_lookahead",
                    "calculation_error", "unsupported_statement", "unquoted_figure", "one_off_rejected",
-                   "one_sided_one_offs", "pipeline_wording", "valuation_rejected", "implausible_input"]
+                   "one_sided_one_offs", "pipeline_wording", "valuation_rejected", "implausible_input",
+                   "later_payout", "revision_point_open"]
 
 BLOCKING: dict[str, bool] = {
     "quote_not_found": False, "uncited_claim": True, "number_mismatch": True, "after_as_of": True,
@@ -217,6 +231,8 @@ BLOCKING: dict[str, bool] = {
     "pipeline_wording": True,         # the prose names the workstation's parts: the repair rewrites it
     "implausible_input": False,       # net income above revenue: the drafter is told, and the memo says so
     "valuation_rejected": True,       # a case or the price-implies figures cannot be computed or are not stated
+    "later_payout": True,             # EV/EBITDA leaves out cash paid after the balance sheet date
+    "revision_point_open": False,     # a point of the reviewer's the revised memo does not settle
 }
 
 

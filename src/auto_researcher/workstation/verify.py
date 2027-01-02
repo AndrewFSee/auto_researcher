@@ -179,7 +179,9 @@ def pooled(paragraphs: list[dict[str, Any]], only: set[str] | None = None) -> di
     quotes, metrics, context, out = {}, {}, {}, []
     for p in paragraphs:
         for q in p["quotes"]:
-            quotes[(q["claim"], q["quote"])] = q
+            # Keyed by filing too: a 10-Q repeats the 10-K's risk factors word for word, and with
+            # one copy kept the verifier twice said the 10-K did not hold the sentence (MSFT).
+            quotes[(q["claim"], q["form"], q["filed"], q["quote"])] = q
         metrics.update({m["id"]: m for m in p["metrics"]})
         context.update({c["id"]: c for c in p["context"]})
         if only is None or p["ref"] in only:

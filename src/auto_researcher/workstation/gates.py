@@ -7,11 +7,12 @@ figure a claim states (``quote_claim_figures``).
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 from datetime import date
 
-from ..llm.moat import verify_quote
+from ..llm.moat import MIN_QUOTE_CHARS, _compact, quote_key, verify_quote
 from .schemas import Claim, ContextItem, Document, DraftMemo, Evidence, Flag, FlagCode, Metric, Paragraph, Plan, Request, ResearchNotes, Unit
 
 METRIC_FRESH_DAYS = 120   # fundamentals: a quarter plus the filing lag
@@ -124,6 +125,26 @@ def _rehome(e: Evidence, documents: dict[str, Document], as_of: date) -> Evidenc
     return e
 
 
+def _lengthen(e: Evidence, documents: dict[str, Document]) -> Evidence:
+    """A quote under the quote check's minimum length, with the filing's next words (or the
+    words before it) up to that length. All 93 quotes this short in the first 398 saved runs
+    were verbatim in the passage they cite ("Total 36 $ 16,719"), yet each failed as "not
+    found" and took its claim with it. Only a quote the passage holds exactly once is
+    lengthened; any other still fails."""
+    doc, q = documents.get(e.doc_id), _compact(e.quote)
+    if doc is None or len(quote_key(e.quote)) >= MIN_QUOTE_CHARS or len(q) < 6 or _compact(doc.text).count(q) != 1:
+        return e
+    words, n = doc.text.split(), len(e.quote.split())
+    spans = [(i, j) for i in range(len(words)) for j in range(i + 1, min(i + n + 4, len(words)) + 1)
+             if q in _compact(" ".join(words[i:j]))]
+    if not spans:
+        return e
+    i, j = min(spans, key=lambda s: s[1] - s[0])
+    while len(quote_key(" ".join(words[i:j]))) < MIN_QUOTE_CHARS and (i > 0 or j < len(words)):
+        i, j = (i, j + 1) if j < len(words) else (i - 1, j)
+    return e.model_copy(update={"quote": " ".join(words[i:j])})
+
+
 def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: date,
                 stage: str) -> tuple[list[Claim], dict[str, str], list[Flag]]:
     """(claims whose every quote is in its cited document, dropped claim id -> reason,
@@ -131,7 +152,7 @@ def gate_claims(notes: ResearchNotes, documents: dict[str, Document], as_of: dat
     the rest of the claim suspect."""
     kept, dropped, flags = [], {}, []
     for c in notes.claims:
-        c = c.model_copy(update={"evidence": [_rehome(e, documents, as_of) for e in c.evidence]})
+        c = c.model_copy(update={"evidence": [_rehome(_lengthen(e, documents), documents, as_of) for e in c.evidence]})
         problem: tuple[FlagCode, str] | None = ("quote_not_found", "no evidence") if not c.evidence else None
         for e in c.evidence:
             doc = documents.get(e.doc_id)
@@ -610,6 +631,23 @@ def doc_integers(documents: dict[str, Document] | None) -> set[int]:
     return {int(x) for d in (documents or {}).values() for x in _INT.findall(d.text)}
 
 
+_CASE_INPUT = re.compile(r"k\d+[gmx]")
+
+
+def assumed_sizes(formula: str) -> list[float]:
+    """The constants a case's formula applies to the evidence, as the prose gives them: 0.9 in
+    "n5 * 0.9" is a cut of 10%. A memo had to call them assumptions and could not say how large
+    they are: the number matched no source, so COST's revision wrote "an assumed amount"."""
+    try:
+        tree = ast.parse(formula.strip(), mode="eval")
+    except SyntaxError:
+        return []
+    quoted = {id(n.slice) for n in ast.walk(tree) if isinstance(n, ast.Subscript)}
+    found = [float(n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant) and id(n) not in quoted
+             and isinstance(n.value, (int, float)) and 0 < n.value < 2 and n.value != 1]
+    return [v for c in found for v in (c, abs(1 - c))]
+
+
 def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_id: dict[str, Metric],
                   c_by_id: dict[str, ContextItem], doc_ints: set[int] | None = None) -> list[Traced]:
     """Each number in the paragraph, with every cited item it matches: a metric or
@@ -622,6 +660,9 @@ def trace_numbers(p: Paragraph, request: Request, claims: dict[str, Claim], m_by
         mv = m_by_id[mid].value if mid in m_by_id else None
         if mv is not None:
             values.append((mid, mv, m_by_id[mid].unit, m_by_id[mid].snapshot_id.startswith("calc:")))
+            if _CASE_INPUT.fullmatch(mid):
+                values += [(f"{mid} assumption", v, "pct", False)
+                           for v in assumed_sizes(m_by_id[mid].source.removeprefix("valuation: "))]
     for xid in p.context_ids:
         xv = c_by_id[xid].value if xid in c_by_id else None
         if isinstance(xv, (int, float)):
@@ -764,6 +805,59 @@ def trace_dates(p: Paragraph, request: Request, claims: dict[str, Claim], m_by_i
         found = [label for label, ky, km, kd in known if (ky, km) == (y, mo) and (d is None or kd in (None, d))]
         out.append(Traced(text, start, end, tuple(dict.fromkeys(found))))
     return out
+
+
+# -- dates a ratio mixes ---------------------------------------------------------------
+
+_SPECIAL = re.compile(r"\bspecial (?:cash )?dividend", re.I)
+_PAID = re.compile(r"\b(?:paid|payable|distributed)\b", re.I)
+
+
+def later_payouts(claims: dict[str, Claim], after: date, until: date) -> dict[str, date]:
+    """Claims whose quotes give a special dividend paid after the balance sheet date and by
+    the last close: claim id -> the day it was paid."""
+    out = {}
+    for cid, c in claims.items():
+        for e in c.evidence:
+            text = f"{before(e) or ''} {e.quote}"
+            if not _SPECIAL.search(text):
+                continue
+            for _, start, _, y, mo, d in dates_in(text):
+                if d and _PAID.search(text, max(0, start - 40), start) and after < date(y, mo, d) <= until:
+                    out[cid] = date(y, mo, d)
+    return out
+
+
+def check_later_payouts(memo: DraftMemo, claims: dict[str, Claim], metrics: list[Metric], stage: str) -> list[Flag]:
+    """EV/EBITDA takes market cap at the last close and net debt at the balance sheet date.
+    A special dividend paid between the two has left the share price but not the cash, so
+    the multiple is too low (COST, 2027-01-01: 30.2x, 31.1x with the $13.3B paid in
+    December). Blocks until a cited calculation puts the payment in."""
+    by_name, by_id = {m.name: m for m in metrics}, {m.id: m for m in metrics}
+    ev, debt, cap = (by_name.get(n) for n in ("ev_to_ebitda", "net_debt", "market_cap"))
+    if ev is None or debt is None or cap is None or None in (ev.value, debt.value, cap.value):
+        return []
+    at = next((f"p{i}" for i, p in enumerate(memo.paragraphs, 1) if ev.id in p.metric_ids), None)
+    paid = later_payouts(claims, debt.as_of, cap.as_of) if at else {}
+    if not paid:
+        return []
+
+    def rests_on(mid: str) -> set[str]:
+        """Everything a calculation uses, through the calculations it is built on."""
+        m, out = by_id.get(mid), set()
+        for u in m.snapshot_id[5:].split(";") if m and m.snapshot_id.startswith("calc:") else []:
+            out |= {u.split("[", 1)[0], *(rests_on(u) if u != mid else ())}
+        return out
+
+    for mid in {x for p in memo.paragraphs for x in p.metric_ids}:
+        used = rests_on(mid)
+        if used & set(paid) and used & {ev.id, cap.id}:
+            return []
+    cid, day = next(iter(paid.items()))
+    return [Flag(code="later_payout", ref=at, stage=stage, message=(
+        f"EV/EBITDA ({ev.id}) sets the price of {cap.as_of} against net debt at {debt.as_of}, before the special dividend "
+        f"{cid} quotes, paid {day}. Add a calculation with the payment in net debt, {ev.id} * (1 + <the payment in dollars> / "
+        f"({cap.id} + {debt.id})), and state it beside the reported multiple"))]
 
 
 # -- the memo --------------------------------------------------------------------------
