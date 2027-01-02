@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from . import gates
+from .closing import PointCheck
 from .schemas import Claim, ContextItem, Document, DraftMemo, Flag, Metric, Request
 from .state import WorkflowState
 
@@ -62,6 +63,9 @@ class ReviewPacket(BaseModel):
     review_required: bool
     allowed_actions: list[Action]
     versions: dict[str, str]
+    parent: str | None = None                 # the run this one revises
+    points: list[PointCheck] = Field(default_factory=list)   # the reviewer's points, and whether each is settled
+    cleared: list[str] = Field(default_factory=list)         # findings cleared by the closing check
 
     @property
     def blocking(self) -> list[Flag]:
@@ -188,6 +192,12 @@ def show_context(c: ContextItem) -> str | None:
     return show_value(v, c.unit)
 
 
+# A share of revenue taken "off the net margin" is points of margin: "takes 0.11% off the net
+# margin" (COST's revision) reads as a tenth of a percent of it.
+_OFF_MARGIN = re.compile(r"\s+(?:off|from|to)\s+(?:the|its)\s+(?:\w+\s+){0,2}margin\b")
+_TAKES = re.compile(r"\b(?:takes?|cuts?|knocks?|adds?|taking|cutting|adding)\s+(?:about\s+)?\(?$")
+
+
 def _put_value(m: Metric, m_by_id: dict[str, Metric], text: str, start: int, end: int) -> tuple[int, int, str]:
     """The edit that puts ``m``'s value in place of text[start:end]. After a word that gives
     the direction ("fell"), the value is its size; "c4 times net income" would print
@@ -195,6 +205,8 @@ def _put_value(m: Metric, m_by_id: dict[str, Metric], text: str, start: int, end
     # "is c10 lower than a year ago" printed "is -37.7% lower" (SYK): the word gives the direction.
     lower = m.value is not None and m.value < 0 and _LOWER.match(text, end) is not None
     shown = show_computed(m, m_by_id, size=lower or bool(_MOVE.search(text, 0, start)))
+    if shown.endswith("%") and _OFF_MARGIN.match(text, end) and _TAKES.search(text, 0, start):
+        shown = f"{shown[:-1]} percentage points"
     if shown.endswith("x") and text.startswith(" times", end):
         end += len(" times")
     if shown.endswith(" points") and text.startswith(" in percentage points", end):
@@ -353,12 +365,15 @@ def build_packet(state: WorkflowState, claims: dict[str, Claim], dropped: dict[s
             context=[c_by_id[x] for x in p.context_ids if x in c_by_id],
             flags=[f for f in flags if f.ref == ref]))
     gaps = [g for notes in (state.research_notes, state.bear_notes) if notes is not None for g in notes.gaps]
+    if state.closed is not None:
+        gaps = state.closed.gaps
     blocking = any(f.blocking for f in flags)
     return ReviewPacket(
         request=state.request, title=memo.title, paragraphs=paragraphs, omitted_claims=memo.omitted(),
         dropped_claims=dropped, gaps=gaps, flags=flags, review_required=blocking,
         allowed_actions=[a for a in ALL_ACTIONS if not (blocking and a == "approve_for_internal_use")],
-        versions=state.versions)
+        versions=state.versions, parent=(state.revision or {}).get("parent"),
+        points=state.closed.points if state.closed else [], cleared=state.closed.cleared if state.closed else [])
 
 
 def to_markdown(packet: ReviewPacket) -> str:
@@ -369,6 +384,10 @@ def to_markdown(packet: ReviewPacket) -> str:
     if shown:
         out += ["## Flags", ""]
         out += [f"- {'**BLOCKING** ' if f.blocking else ''}`{f.code}` ({f.ref or '-'}): {f.message}" for f in shown]
+        out.append("")
+    if packet.parent:
+        out += ["## Revision", "", f"Revises {packet.parent}. What its reviewer asked for:", ""]
+        out += [f"- {p.status.replace('_', ' ').capitalize()}: {p.point} {p.note}" for p in packet.points]
         out.append("")
     section = None
     for p in packet.paragraphs:
@@ -401,5 +420,7 @@ def to_markdown(packet: ReviewPacket) -> str:
         out += ["## Claims that failed verification", ""] + [f"- {k}: {v}" for k, v in packet.dropped_claims.items()] + [""]
     if packet.gaps:
         out += ["## Not answered by the filings", ""] + [f"- {g}" for g in packet.gaps] + [""]
+    if packet.cleared:
+        out += ["## Findings cleared on a second look", ""] + [f"- {c}" for c in packet.cleared] + [""]
     out += ["## Actions", "", ", ".join(packet.allowed_actions), ""]
     return "\n".join(out)

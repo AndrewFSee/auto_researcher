@@ -14,6 +14,10 @@ tax, and the period it covers. Code:
   rate, which the memo must call an assumption;
 * flags a list of one kind, all charges or all gains (advisory: the list may be complete,
   but the memo should say the adjustment moves earnings one way only);
+* does the same for the year-ago net margin (``year_ago``), whose window ends a year earlier:
+  n6 is that margin without the one-offs quoted for it, pre-tax items taxed at 21%. MSFT's
+  downside case returned to a year-ago margin that OpenAI losses had lowered, and blamed
+  the whole fall on AI costs (the user's review, 2027-01-02);
 * returns the after-tax items (o1, o2, ...), net income without them (n1), the P/E
   without them (n2), the change in net income from taking them out (n3, n1 less reported
   net income: negative when they raised it) and, when an item was pre-tax, the tax rate
@@ -30,11 +34,12 @@ must correct the item or drop it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, timedelta
 
 from .calc import CalcError, evaluate
 from .gates import income_above_revenue
-from .schemas import Claim, ContextItem, Document, Flag, Metric, Normalisation
+from .schemas import Claim, ContextItem, Document, Flag, Metric, Normalisation, OneOff
 
 STATUTORY_RATE = 0.21
 SLACK_DAYS = 20     # 52/53-week years: period ends this close count as the same date
@@ -48,11 +53,37 @@ def _metric(mid: str, name: str, value: float, unit: str, ni: Metric, used: list
                   snapshot_id="calc:" + ";".join(dict.fromkeys(used)), max_age_days=100_000, definition=definition)
 
 
+def _year_ago(norm: Normalisation, by_name: dict[str, Metric], read: Callable[..., tuple[Metric, float] | None],
+              reject: Callable[[str, str], None]) -> list[Metric]:
+    """The year-ago one-offs, after tax, and the year-ago net margin without them (n6)."""
+    if not norm.year_ago:
+        return []
+    then, rev, growth = (by_name.get(n) for n in ("net_margin_1y_ago", "revenue_ttm", "revenue_growth"))
+    if (then is None or rev is None or growth is None or then.value is None or not rev.value
+            or growth.value is None or growth.value <= -1):
+        reject("normalisation", "the year-ago net margin cannot be adjusted without net_margin_1y_ago, revenue_ttm "
+                                "and revenue_growth: leave year_ago empty")
+        return []
+    got = [(o.id, *r) for o in norm.year_ago if (r := read(
+        o, then, "window of the year-ago net margin", STATUTORY_RATE, "21%, the US statutory rate (an assumption)",
+        "0.21", [])) is not None]
+    if not got:
+        return []
+    ids = [i for i, _, _ in got]
+    revenue = rev.value / (1 + growth.value)
+    moved = "".join(f" {'+' if v < 0 else '-'} {i}" for i, _, v in got).strip().removeprefix("+ ")
+    return [*(m for _, m, _ in got), _metric(
+        "n6", f"net margin a year ago excluding the listed one-offs ({', '.join(ids)})",
+        then.value - sum(v for _, _, v in got) / revenue, "pct", then, [then.id, rev.id, growth.id, *ids],
+        f"The net margin of the TTM a year ago without {', '.join(ids)}, over that window's revenue. It leaves in any "
+        "one-off of that window the quotes do not give.", f"{then.id} + ({moved}) / ({rev.id} / (1 + {growth.id}))")]
+
+
 def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[ContextItem],
               claims: dict[str, Claim], documents: dict[str, Document], as_of: date,
               stage: str = "") -> tuple[list[Metric], list[Flag]]:
     """(the normalised metrics, flags for items that cannot be used)."""
-    if norm is None or not norm.one_offs:
+    if norm is None or not (norm.one_offs or norm.year_ago):
         return [], []
     flags: list[Flag] = []
 
@@ -79,44 +110,51 @@ def normalise(norm: Normalisation | None, metrics: list[Metric], context: list[C
             return [], flags
         rate_note, rate_formula = f"{rate:.1%}, quoted ({norm.tax_rate})", norm.tax_rate
 
-    end = ni.as_of
-    start = end - timedelta(days=365)
-    out: list[Metric] = []
-    effects: list[tuple[str, float]] = []
-    for o in norm.one_offs:
+    def read(o: OneOff, base: Metric, window: str, rate: float, rate_note: str, rate_formula: str,
+             rate_used: list[str]) -> tuple[Metric, float] | None:
+        """(the item after tax, its effect on net income), or None and a flag."""
+        end = base.as_of
+        start = end - timedelta(days=365)
         label = f"{o.id} ({o.description})"
         if o.months not in QUARTER_MONTHS:
             reject(o.id, f"{label}: a period of {o.months} months; use 3, 6, 9 or 12")
-            continue
+            return None
         try:
             amount, used = evaluate(o.amount, m_by_id, c_by_id, claims)
         except CalcError as e:
             reject(o.id, f"{label}: amount {o.amount!r}: {e}")
-            continue
+            return None
         if amount <= 0:
             reject(o.id, f"{label}: the amount must be positive; 'effect' says which way it moved net income")
-            continue
+            return None
         begins = o.period_end - timedelta(days=round(o.months * 365 / 12))
         if o.period_end > end + timedelta(days=SLACK_DAYS) or begins < start - timedelta(days=SLACK_DAYS):
-            reject(o.id, f"{label}: its period ({begins} to {o.period_end}) is not inside the TTM window of net "
-                         f"income ({start} to {end}), so it cannot be taken out of TTM earnings. Report it with "
+            reject(o.id, f"{label}: its period ({begins} to {o.period_end}) is not inside the {window} "
+                         f"({start} to {end}), so it cannot be taken out of it. Report it with "
                          "its own period instead, or quote the amount for a period inside the window.")
-            continue
+            return None
         docs = [documents[e.doc_id] for u in used if "[" in u and u.split("[", 1)[0] in claims
                 for e in claims[u.split("[", 1)[0]].evidence if e.doc_id in documents]
         if docs and not any(d.filed >= o.period_end and (o.months <= 9 or not d.form.upper().startswith("10-Q"))
                             for d in docs):
             reject(o.id, f"{label}: no filing it is quoted from can report a {o.months}-month period ending "
                          f"{o.period_end} (a 10-Q covers at most nine months, and a filing comes after its period)")
-            continue
+            return None
         taxed = o.basis == "pre_tax"
         after = amount * (1 - rate) if taxed else amount
-        effects.append((o.id, after if o.effect == "gain" else -after))
         how = f"taxed at {rate_note}" if taxed else "as quoted, after tax"
-        out.append(_metric(o.id, f"{o.description}: {o.effect}, after tax", after, "usd", ni,
-                           used + (rate_used if taxed else []),
-                           f"A one-off {o.effect} in TTM net income, {how}, for the period ending {o.period_end}.",
-                           f"({o.amount}) * (1 - {rate_formula})" if taxed else o.amount))
+        return _metric(o.id, f"{o.description}: {o.effect}, after tax", after, "usd", base,
+                       used + (rate_used if taxed else []),
+                       f"A one-off {o.effect} in the {window}, {how}, for the period ending {o.period_end}.",
+                       f"({o.amount}) * (1 - {rate_formula})" if taxed else o.amount), after if o.effect == "gain" else -after
+
+    out: list[Metric] = []
+    effects: list[tuple[str, float]] = []
+    for o in norm.one_offs:
+        if (got := read(o, ni, "TTM window of net income", rate, rate_note, rate_formula, rate_used)) is not None:
+            out.append(got[0])
+            effects.append((o.id, got[1]))
+    out += _year_ago(norm, by_name, read, reject)
     if not effects:
         return out, flags
 

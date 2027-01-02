@@ -11,7 +11,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .schemas import ContextItem, Document, DraftMemo, Evidence, Flag, Metric, Plan, Request, ResearchNotes
+from .closing import Closed
+from .schemas import ContextItem, Document, DraftMemo, Evidence, Flag, Metric, Plan, PointResponse, Request, ResearchNotes
 
 WRITERS: dict[str, str] = {
     "plan": "orchestrator",
@@ -24,6 +25,9 @@ WRITERS: dict[str, str] = {
     "calculations": "calculator",
     "verification": "verifier",
     "claim_quotes": "gate",
+    "unprinted": "orchestrator",
+    "responses": "orchestrator",
+    "closed": "verifier",
 }
 DOCUMENT_WRITERS = {"filing", "bear"}
 
@@ -47,6 +51,12 @@ class WorkflowState:
         # Quotes the gate copied from the filings for figures a claim states but does not
         # quote (gates.quote_claim_figures): claim id -> quotes, applied after the claims.
         self.claim_quotes: dict[str, list[Evidence]] = {}
+        # The memo before code printed the values of its ids: what a revision starts from.
+        self.unprinted: DraftMemo | None = None
+        # A revision's parent: {"parent": its run id, "notes": the reviewer's} (revise.py).
+        self.revision: dict[str, str] | None = None
+        self.responses: list[PointResponse] = []    # the writer's answer to each of the reviewer's points
+        self.closed: Closed | None = None           # what the closing check settled
         self._flags: list[Flag] = []
         self.audit: list[dict[str, Any]] = []
 
@@ -114,4 +124,6 @@ class WorkflowState:
                 "documents": dump(self.documents), "research_notes": dump(self.research_notes), "retrieval": self.retrieval,
                 "bear_notes": dump(self.bear_notes), "metrics": dump(self.metrics), "context": dump(self.context),
                 "calculations": dump(self.calculations), "claim_quotes": dump(self.claim_quotes),
-                "drafts": dump(self.drafts), "verifications": dump(self.verifications), "flags": dump(list(self._flags)), "audit": self.audit}
+                "drafts": dump(self.drafts), "unprinted": dump(self.unprinted), "revision": self.revision,
+                "responses": dump(self.responses), "closed": dump(self.closed),
+                "verifications": dump(self.verifications), "flags": dump(list(self._flags)), "audit": self.audit}

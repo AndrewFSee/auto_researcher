@@ -67,10 +67,12 @@ def verifier_scope(memo: DraftMemo, faulted: set[str]) -> set[str]:
             | ({"valuation"} if any(VALUATION_IDS.fullmatch(x) for x in ids) else set()))
 
 
-def apply_repair(memo: DraftMemo, repair: MemoRepair, allowed: set[str]) -> tuple[DraftMemo, list[str]]:
+def apply_repair(memo: DraftMemo, repair: MemoRepair, allowed: set[str] | None) -> tuple[DraftMemo, list[str]]:
     """(the repaired memo, notes on changes refused). Replacements and drops apply only to
     the refs in ``allowed``; added paragraphs go before the limitations paragraphs."""
     refused: list[str] = []
+    allowed = allowed if allowed is not None else {  # a revision may change anything
+        *(f"p{i}" for i in range(1, len(memo.paragraphs) + 1)), "normalisation", "valuation"}
     paras = {f"p{i}": p for i, p in enumerate(memo.paragraphs, 1)}
     if "valuation" in allowed:   # the paragraphs that state the valuation may change with it
         allowed = allowed | {r for r, p in paras.items() if any(VALUATION_IDS.fullmatch(x) for x in p.metric_ids)}

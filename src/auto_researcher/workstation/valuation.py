@@ -31,6 +31,11 @@ So is a case that takes the margin excluding the listed one-offs (n1 or n5) at t
 reported P/E. Market cap over earnings without the one-offs is n2, not pe_ttm: MCK held
 n5 at the reported 25.4x, against 24.9x on those earnings, and its path quietly assumed
 a re-rating (marked over in the Version G review).
+
+So is a set of cases none of which tests the margin: in 54 of the 183 saved memos with
+cases, no case took a net margin even 3% below today's (COST's tariff-and-litigation case
+held 2.96% against 2.97%; the user's review, 2027-01-02). And so is a case that returns to
+the year-ago margin as reported when the memo has that margin without its one-offs (n6).
 """
 
 from __future__ import annotations
@@ -44,7 +49,9 @@ from .schemas import Claim, ContextItem, DraftMemo, Flag, Metric, Valuation
 
 NEEDS = ("revenue_ttm", "net_income_ttm", "market_cap")
 # The metrics a valuation rests on: the data analyst fetches them when valuation is on.
-METRICS = ("revenue_ttm", "revenue_growth", "net_margin", "pe_ttm", "market_cap")
+# net_debt: a payment after the balance sheet date goes into it (gates.check_later_payouts).
+METRICS = ("revenue_ttm", "revenue_growth", "net_margin", "pe_ttm", "market_cap", "net_debt")
+MARGIN_TEST = 0.03   # the lowest margin among the cases is at least this share below today's
 GROWTH = (-0.5, 1.0)
 MARGIN = (-0.5, 0.8)
 PE = (0.0, 200.0)
@@ -151,7 +158,9 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
     if not 2 <= len(val.cases) <= 3:
         reject("valuation", f"give two or three cases, not {len(val.cases)}")
     pe_now = by_name.get("pe_ttm")
+    then, clean = by_name.get("net_margin_1y_ago"), m_by_id.get("n6")
     multiples: list[float] = []
+    margins: list[float] = []
     for i, case in enumerate(val.cases[:3]):
         k = CASE_IDS[i]
         label = f"{k} ({case.name})"
@@ -165,6 +174,11 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
             continue
         (gv, gu), (mv, mu), (xv, xu) = g, m, x
         multiples.append(xv)
+        margins.append(mv)
+        if clean is not None and then is not None and then.id in mu and "n6" not in mu:
+            reject(k, f"{label}: the margin is the year-ago one as reported ({then.id}), which carried the one-offs "
+                      "listed in year_ago: use n6, that margin without them")
+            continue
         if (pe_now is not None and pe_now.id in xu and "n2" not in xu
                 and {"n1", "n5"} & {u for u in mu if u in m_by_id}):
             reject(k, f"{label}: the margin excludes the listed one-offs ({case.net_margin}) but the P/E is the "
@@ -194,6 +208,14 @@ def value(val: Valuation | None, metrics: list[Metric], context: list[ContextIte
         reject("valuation", f"no case takes the P/E below today's {pe_now.value:.1f}x ({pe_now.id}): make one "
                             "case a lower multiple, such as the named-risk case, from the evidence where it gives "
                             f"one, or else as an assumption the memo calls one ({pe_now.id} * 0.8, say)")
+    today = [m.value for m in (by_name.get("net_margin"), m_by_id.get("n5")) if m is not None and m.value]
+    if margins and len(margins) == len(val.cases) and today and min(today) > 0 \
+            and min(margins) > min(today) * (1 - MARGIN_TEST):
+        reject("valuation", f"no case tests the margin: the lowest is {min(margins):.2%}, against {min(today):.2%} today. "
+                            "Give the case that names higher costs or weaker pricing a net margin at least "
+                            f"{MARGIN_TEST:.0%} (of itself) lower, built from a change the quotes size where they do (an "
+                            "expected fall in interest income, a cost management gives), or else an assumption the memo "
+                            "calls one (n5 * 0.9, say)")
     return out, flags
 
 
